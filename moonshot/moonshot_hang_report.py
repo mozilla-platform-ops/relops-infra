@@ -58,7 +58,7 @@ class Step:
 
 def build_steps(boot: int) -> List[Step]:
     b = str(boot)  # e.g. "-1" for previous boot
-    return [
+    steps = [
         # --- header ---
         Step("hostname", "hostname"),
         Step("kernel + arch", "uname -a"),
@@ -241,6 +241,15 @@ def build_steps(boot: int) -> List[Step]:
             needs_sudo=True,
         ),
     ]
+    if boot == 0:
+        steps.extend([
+            Step("current boot: Xsession journal",
+                 "journalctl -b -u Xsession.service --no-pager -n 128", needs_sudo=True, os_match="18.04"),
+            Step("current boot: GNOME session journal",
+                 "journalctl -b _COMM=gnome-session-b + _COMM=gsd-sharing --no-pager -n 128",
+                 needs_sudo=True, os_match="18.04"),
+        ])
+    return steps
 
 
 def detect_os_version() -> str:
@@ -294,7 +303,7 @@ def main() -> None:
         type=int,
         default=-1,
         metavar="N",
-        help="which boot to inspect on 24.04 (default: -1 = previous)",
+        help="boot for targeted journal collection (default: -1 = previous)",
     )
     parser.add_argument(
         "--timeout",
@@ -313,7 +322,7 @@ def main() -> None:
     lines.append("# Moonshot Hang Report")
     lines.append(f"\nGenerated: {datetime.datetime.now(datetime.timezone.utc).isoformat()}")
     lines.append(f"OS version detected: `{os_version}`")
-    lines.append(f"Boot target: `{args.boot}` (24.04 only)\n")
+    lines.append(f"Boot target: `{args.boot}`\n")
     lines.append("---\n")
 
     for step in steps:

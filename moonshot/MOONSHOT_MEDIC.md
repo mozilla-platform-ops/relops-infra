@@ -212,8 +212,8 @@ standalone `--diagnose-workers` scan starts with unnoted workers with `TC_ACT>4h
 Diagnosis candidates have no Fleetroll note. Medic requires configured inventory
 membership, a successful host audit within the freshness requirement, a trusted
 worker identity, and a new exact-identity TC lookup confirming activity over
-four hours old or an explicit worker-missing result. Only GDM recovery can
-use a worker-missing result. Running/pending tasks, unknown state for an
+four hours old or an explicit worker-missing result. GDM and Xsession recovery
+can use a worker-missing result. Running/pending tasks, unknown state for an
 identified task, identity contradictions, other lookup failures,
 lookups, recent processing, and failure backoff defer diagnosis. The normal
 four-hour minimum identity age is bypassed only in this diagnosis path; fleet
@@ -280,6 +280,21 @@ Medic attempts this at most once per boot. Recovery is verified when the
 same boot has a new GDM invocation, a live worker that logged `workerReady`,
 and fresh Taskcluster contact for the original identity. This path restarts
 only GDM.
+
+#### Ubuntu 18.04 Xsession Sharing timeout
+
+On Ubuntu 18.04 Talos workers, Medic checks for failed `Xsession.service` with
+exit status 1 while `x11.service` is still active. The GNOME journal must show
+both the Sharing registration timeout and the unrecoverable Sharing failure
+from the same process during that Xsession invocation. Puppet must have
+completed on the current boot, with no operator hold, worker process,
+launcher, or worker journal entries.
+
+Confirmed auto mode saves the Xsession and GNOME journals, refreshes Fleetroll
+and Taskcluster evidence, and rechecks the failure over SSH before requesting
+a normal reboot. Medic attempts this at most once per boot. Recovery requires
+a new boot, completed Puppet, active Xsession, a live worker that logged
+`workerReady`, and fresh Taskcluster contact for the original identity.
 
 #### Ubuntu 24.04 worker OOM
 

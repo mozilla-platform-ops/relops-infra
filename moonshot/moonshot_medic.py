@@ -44,8 +44,11 @@ from moonshot_lib import (
 )
 from moonshot_oom_probe import SIGNATURE_KEYS as OOM_SIGNATURE_KEYS
 from moonshot_task_stall_probe import SIGNATURE_KEYS as TASK_STALL_SIGNATURE_KEYS, TASK_ID as TASK_STALL_TASK_ID
+from moonshot_xsession_probe import SIGNATURE_KEYS as XSESSION_SIGNATURE_KEYS
 
 FLEETROLL_DIR = Path.home() / "git/fleetroll_mvp"
+# Fleetroll runs in its own project environment even when Medic starts with uv run.
+FLEETROLL_UV_RUN = ("uv", "run", "--no-active")
 SCRIPT_DIR = Path(__file__).parent.resolve()
 RESULTS_BASE = SCRIPT_DIR / "moonshot_debugging_results"
 HANG_SCRIPT = SCRIPT_DIR / "moonshot_hang_report.py"
@@ -188,6 +191,11 @@ def _tui_host_outcome(check: str, host: str, state: str, reason: str) -> None:
     key = "recovery_outcomes" if check == "Check 1" else "diagnosis_outcomes"
     outcomes = _tui_status.get(key, {})
     _publish_tui(**{key: {**outcomes, short_label(host): {"state": state, "reason": reason}}})
+
+
+def _tui_check_2_progress(host: str, phase: str) -> None:
+    _tui_phase(phase, short_label(host))
+    _tui_host_outcome("Check 2", host, "in_progress", phase)
 
 
 def _c(code: str, text: str) -> str:
@@ -722,7 +730,7 @@ def _ssh_observed_linux_moonshot_hosts() -> set[str] | None:
     if not host_list.exists():
         return None
     cmd = [
-        "uv", "run", "fleetroll", "host", "monitor", str(host_list),
+        *FLEETROLL_UV_RUN, "fleetroll", "host", "monitor", str(host_list),
         "--once", "--hostname-only", "--filter", MOONSHOT_OBSERVED_FILTER,
     ]
     result = subprocess.run(cmd, cwd=FLEETROLL_DIR, capture_output=True, text=True, check=False)
@@ -1250,7 +1258,7 @@ def check_fleetroll_data_freshness(stale_threshold: int, min_fresh_pct: int) -> 
     """Run and strictly validate Fleetroll's host and Taskcluster freshness check."""
     _tui_phase("Checking Fleetroll freshness")
     cmd = [
-        "uv", "run", "fleetroll", "data", "freshness",
+        *FLEETROLL_UV_RUN, "fleetroll", "data", "freshness",
         "configs/host-lists/linux/all.list",
         "--stale-threshold", str(stale_threshold),
         "--min-fresh-pct", str(min_fresh_pct),
@@ -1282,7 +1290,7 @@ def _evidence_timestamp(value: object) -> datetime.datetime:
 def _fleetroll_command(*args: str, timeout: int = 60) -> str:
     try:
         result = subprocess.run(
-            ["uv", "run", "fleetroll", *args], cwd=FLEETROLL_DIR,
+            [*FLEETROLL_UV_RUN, "fleetroll", *args], cwd=FLEETROLL_DIR,
             capture_output=True, text=True, check=True, timeout=timeout,
         )
     except subprocess.CalledProcessError as exc:
@@ -1348,7 +1356,7 @@ def recovery_candidate_filter() -> str:
     # Use Fleetroll's environment to read its YAML, keeping the filter file authoritative.
     try:
         result = subprocess.run(
-            ["uv", "run", "--no-cache", "--no-sync", "python", "-c",
+            [*FLEETROLL_UV_RUN, "--no-cache", "--no-sync", "python", "-c",
              "import sys, yaml; from pathlib import Path; "
              "print(yaml.safe_load(Path(sys.argv[1]).read_text())['query'])",
              RECOVERY_FILTER_FILE],
@@ -1739,7 +1747,7 @@ def fleetroll_worker_diagnosis(fqdn: str, *, started: datetime.datetime) -> dict
     evidence = {"source": "fleetroll_host_diagnose", "worker_state": "unverified"}
     try:
         result = subprocess.run(
-            ["uv", "run", "fleetroll", "host", "diagnose", fqdn, "--json"],
+            [*FLEETROLL_UV_RUN, "fleetroll", "host", "diagnose", fqdn, "--json"],
             cwd=FLEETROLL_DIR, capture_output=True, text=True, check=False, timeout=45,
         )
         if len(result.stdout) > 262144:
@@ -1851,6 +1859,12 @@ def run_oom_probe(host: str, mode: str, grace_seconds: int, signature: dict | No
     return run_worker_recovery_probe(host, program, mode, grace_seconds, signature)
 
 
+def run_xsession_probe(host: str, mode: str, grace_seconds: int, signature: dict | None = None):
+    program = (WORKER_PROCESS_INSPECTION + "\n" + (SCRIPT_DIR / "moonshot_xsession_probe.py").read_text()
+               + "\nif __name__ == '__main__':\n    sys.exit(main(collect))\n")
+    return run_worker_recovery_probe(host, program, mode, grace_seconds, signature)
+
+
 def run_task_stall_probe(host: str, mode: str, grace_seconds: int, signature: dict | None = None):
     program = (WORKER_PROCESS_INSPECTION + "\n" + (SCRIPT_DIR / "moonshot_task_stall_probe.py").read_text()
                + "\nif __name__ == '__main__':\n    sys.exit(main(collect))\n")
@@ -1917,12 +1931,21 @@ def confirm_task_stall_attempt(stall: dict, tc: dict) -> dict:
 
 
 def oom_probe_evidence(host: str, mode: str, grace_seconds: int, signature: dict | None = None) -> dict:
+    return reboot_probe_evidence(run_oom_probe, OOM_SIGNATURE_KEYS, host, mode, grace_seconds, signature)
+
+
+def xsession_probe_evidence(host: str, mode: str, grace_seconds: int, signature: dict | None = None) -> dict:
+    return reboot_probe_evidence(run_xsession_probe, XSESSION_SIGNATURE_KEYS, host, mode, grace_seconds, signature)
+
+
+def reboot_probe_evidence(request_probe: Callable, signature_keys: tuple[str, ...], host: str, mode: str,
+                          grace_seconds: int, signature: dict | None) -> dict:
     try:
-        result = run_oom_probe(host, mode, grace_seconds, signature)
+        result = request_probe(host, mode, grace_seconds, signature)
         if result.returncode != 0 or len(result.stdout) > 4096:
             return {}
         evidence = json.loads(result.stdout)
-        timestamps = ("worker_ready_us",) if mode == "verify" else OOM_SIGNATURE_KEYS[1:]
+        timestamps = ("worker_ready_us",) if mode == "verify" else signature_keys[1:]
         if (not isinstance(evidence, dict) or not re.fullmatch(
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", str(evidence.get("boot_id", ""))
         ) or not all(type(evidence.get(key)) is int and evidence[key] > 0 for key in timestamps)):
@@ -1995,15 +2018,20 @@ def diagnose_reachable_workers(*, freshness_seconds: int, max_identity_age_hours
             continue
         _tui_phase("Diagnosing worker", short_label(host))
         diagnosis = diagnose_worker(host, startup_grace_seconds=startup_grace_seconds)
+        tc = decisions.get(host, {}).get("taskcluster", {})
         if diagnosis["worker_state"] in ("absent", "not_zombie"):
             if gdm := gdm_probe_evidence(host, "detect", startup_grace_seconds):
                 diagnosis = {**diagnosis, "worker_state": "gdm_autologin_stall",
                              "reason": "cltbld GDM autologin is stuck before desktop startup", "gdm": gdm}
+            elif ((tc.get("identity") or {}).get("worker_type") == "gecko-t-linux-talos-1804"
+                    and (xsession := xsession_probe_evidence(host, "detect", startup_grace_seconds))):
+                diagnosis = {**diagnosis, "worker_state": "xsession_sharing_timeout",
+                             "reason": "GNOME Sharing timed out and Xsession exited before worker startup",
+                             "xsession": xsession}
             elif oom := oom_probe_evidence(host, "detect", startup_grace_seconds):
                 diagnosis = {**diagnosis, "worker_state": "worker_oom",
                              "reason": "host OOM killed the worker's terminal service", "oom": oom}
         if diagnosis["worker_state"] in ("live", "not_zombie"):
-            tc = decisions.get(host, {}).get("taskcluster", {})
             if (tc.get("task_state") == "exception"
                     and (stall := task_stall_probe_evidence(host, "detect", startup_grace_seconds))
                     and (attempt := confirm_task_stall_attempt(stall, tc))):
@@ -2041,6 +2069,8 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
     diagnosed = sum(entry["selection"] == "diagnosed" for entry in results)
     zombies = sum(entry.get("diagnosis", {}).get("worker_state") == "zombie" for entry in results)
     gdm_stalls = sum(entry.get("diagnosis", {}).get("worker_state") == "gdm_autologin_stall" for entry in results)
+    xsession_failures = sum(entry.get("diagnosis", {}).get("worker_state") == "xsession_sharing_timeout"
+                            for entry in results)
     worker_ooms = sum(entry.get("diagnosis", {}).get("worker_state") == "worker_oom" for entry in results)
     task_stalls = sum(entry.get("diagnosis", {}).get("worker_state") == "task_resolution_stall" for entry in results)
     zombie_label = "zombie" if zombies == 1 else "zombies"
@@ -2048,6 +2078,8 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
              f"{len(results) - diagnosed} deferred")
     if gdm_stalls:
         title += f", {gdm_stalls} GDM autologin {'stall' if gdm_stalls == 1 else 'stalls'}"
+    if xsession_failures:
+        title += f", {xsession_failures} Xsession Sharing {'timeout' if xsession_failures == 1 else 'timeouts'}"
     if worker_ooms:
         title += f", {worker_ooms} worker OOM"
     if task_stalls:
@@ -2074,15 +2106,17 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
     info(f"Worker diagnosis report: {report_path}", dashboard=False)
     candidates = [
         entry for entry in results
-        if entry.get("diagnosis", {}).get("worker_state") == "gdm_autologin_stall"
+        if entry.get("diagnosis", {}).get("worker_state") in ("gdm_autologin_stall", "xsession_sharing_timeout")
         or (entry.get("diagnosis", {}).get("worker_state") in ("zombie", "worker_oom", "task_resolution_stall")
             and entry.get("taskcluster", {}).get("latest_lookup_status") != "worker_missing")
     ]
     if args.no_reset or _interrupt_count:
-        if args.confirm:
-            reason = "interrupted" if _interrupt_count else "--no-reset requested"
-            for entry in candidates:
+        reason = "interrupted" if _interrupt_count else "--no-reset requested"
+        for entry in candidates:
+            if args.confirm:
                 log_check_2_intervention(entry, "deferred", reason, report_path)
+            else:
+                _tui_host_outcome("Check 2", entry["host"], "deferred", reason)
         return True
     if not candidates:
         return True
@@ -2100,11 +2134,14 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
         for worker_state, action in (
             ("zombie", "collect diagnostics, then reboot over SSH if idle"),
             ("gdm_autologin_stall", "restart GDM and verify worker registration"),
+            ("xsession_sharing_timeout", "collect diagnostics, then reboot over SSH and verify Xsession and worker registration"),
             ("worker_oom", "collect diagnostics, then reboot over SSH and verify worker registration"),
             ("task_resolution_stall", "recheck the expired claim, then reboot over SSH and verify worker registration"),
         ):
             matching = [entry["host"] for entry in candidates if entry["diagnosis"]["worker_state"] == worker_state]
             if matching:
+                for host in matching:
+                    _tui_host_outcome("Check 2", host, "preview", action)
                 info(f"Check 2 recovery preview: {action}", dashboard=False)
                 _tui_activity(f"Recovery preview · {' '.join(short_label(host) for host in matching)} · {action}")
                 show_host_labels(matching)
@@ -2120,6 +2157,12 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
         try:
             if entry["diagnosis"]["worker_state"] == "gdm_autologin_stall":
                 recovery = recover_gdm_autologin(entry, args, freshness_seconds, state, report_path)
+            elif entry["diagnosis"]["worker_state"] == "xsession_sharing_timeout":
+                recovery = recover_worker_by_reboot(
+                    entry, args, freshness_seconds, state, run_dir, diagnosis_key="xsession",
+                    trigger="xsession_sharing_timeout", signature_keys=XSESSION_SIGNATURE_KEYS,
+                    probe=xsession_probe_evidence, request_probe=run_xsession_probe, allow_missing_worker=True,
+                )
             elif entry["diagnosis"]["worker_state"] == "worker_oom":
                 recovery = recover_worker_oom(entry, args, freshness_seconds, state, run_dir)
             elif entry["diagnosis"]["worker_state"] == "task_resolution_stall":
@@ -2148,7 +2191,7 @@ def log_check_2_intervention(entry: dict, outcome: str, reason: str, report_path
 # --- per-host collection ---
 
 def collect_host(fqdn: str, label: str, out_file: Path, *, boot: int = -1) -> bool:
-    section(f"{label}  {fqdn}")
+    section(f"{label} · Collecting host diagnostics over SSH ({fqdn})")
     host_ok = True
     tmp_file = out_file.with_suffix(".tmp")
 
@@ -2173,8 +2216,8 @@ def collect_host(fqdn: str, label: str, out_file: Path, *, boot: int = -1) -> bo
         check=False)
 
     if host_ok:
-        section(f"{label}  gather host")
-        audit = capture(["uv", "run", "fleetroll", "gather", "host", fqdn], cwd=FLEETROLL_DIR, check=False)
+        section(f"{label} · Collecting Fleetroll host audit")
+        audit = capture([*FLEETROLL_UV_RUN, "fleetroll", "gather", "host", fqdn], cwd=FLEETROLL_DIR, check=False)
         with tmp_file.open("a") as f:
             f.write("\n---\n\n# Fleetroll Host Audit\n\n```\n")
             f.write(audit)
@@ -2235,6 +2278,7 @@ def recover_reachable_zombie(host: str, args: argparse.Namespace, freshness_seco
                              state: dict, run_dir: Path) -> dict:
     label = short_label(host)
     grace_seconds = args.startup_grace_minutes * 60
+    _tui_check_2_progress(host, "Rechecking worker processes over SSH")
     before = diagnose_worker_probe(host, startup_grace_seconds=grace_seconds)
     if (before["worker_state"] != "zombie" or before.get("uptime_seconds", 0) < grace_seconds
             or any(p["state"] not in ("Z", "X", "x") for p in before["processes"])):
@@ -2243,13 +2287,14 @@ def recover_reachable_zombie(host: str, args: argparse.Namespace, freshness_seco
     if recently_processed(label) or is_skipped(state, host) or _interrupt_count:
         return {"outcome": "deferred", "reason": "recent processing, failure backoff, or interrupt"}
 
-    _tui_phase("Collecting diagnostics before SSH reboot", label)
+    _tui_check_2_progress(host, "Collecting diagnostics before reboot")
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
     out_file = run_dir / f"{stamp}-{label}.md"
     if not collect_diagnostics(host, label, out_file, state, boot=0):
         return {"outcome": "failed", "reason": "pre-reboot diagnostics failed", "pre_reboot": before}
 
     evidence = {"pre_reboot": before, "diagnostics": str(out_file)}
+    _tui_check_2_progress(host, "Diagnostics saved. Rechecking Fleetroll before reboot")
     if not check_fleetroll_data_freshness(freshness_seconds, args.freshness_min_pct):
         return {**evidence, "outcome": "deferred", "reason": "Fleetroll freshness check failed before reboot"}
     snapshot = fleetroll_worker_snapshot(host, filter_query=UNHEALTHY_MOONSHOTS_FILTER)
@@ -2260,6 +2305,7 @@ def recover_reachable_zombie(host: str, args: argparse.Namespace, freshness_seco
     if audit_problem:
         return {**evidence, "outcome": "deferred", "reason": audit_problem}
     decisions: dict = {}
+    _tui_check_2_progress(host, "Rechecking Taskcluster before reboot")
     eligible = eligible_auto_hosts(
         [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
         allow_recent_identity=True, decisions=decisions,
@@ -2269,12 +2315,14 @@ def recover_reachable_zombie(host: str, args: argparse.Namespace, freshness_seco
         reason = "interrupted" if _interrupt_count else evidence.get("reason", "Taskcluster inactivity could not be verified")
         return {**evidence, "outcome": "deferred", "reason": reason}
 
-    _tui_phase("Requesting SSH reboot and verifying boot ID", label)
+    _tui_check_2_progress(host, "Requesting SSH reboot")
     old_boot_id = before["boot_id"]
     request = request_zombie_reboot(host, old_boot_id, grace_seconds)
     evidence["reboot_request"] = request
     if request == "refused":
         return {**evidence, "outcome": "deferred", "reason": "remote zombie, hold, or boot check changed"}
+    if request != "failed":
+        _tui_check_2_progress(host, "Waiting for SSH to confirm a new boot")
     post_boot = wait_for_zombie_reboot(host, old_boot_id, grace_seconds) if request != "failed" else {}
     if post_boot:
         recovery = {**evidence, "outcome": "rebooted", "reason": "new boot ID confirmed over SSH",
@@ -2307,7 +2355,8 @@ def recover_task_resolution_stall(entry: dict, args: argparse.Namespace, freshne
 
 def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_seconds: int,
                              state: dict, run_dir: Path, *, diagnosis_key: str, trigger: str,
-                             signature_keys: tuple[str, ...], probe: Callable, request_probe: Callable) -> dict:
+                             signature_keys: tuple[str, ...], probe: Callable, request_probe: Callable,
+                             allow_missing_worker: bool = False) -> dict:
     host = entry["host"]
     label = short_label(host)
     grace_seconds = args.startup_grace_minutes * 60
@@ -2317,15 +2366,17 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
     if (host_state.get(boot_key) == signature["boot_id"] or recently_processed(label)
             or is_skipped(state, host) or _interrupt_count):
         return {"outcome": "deferred", "reason": "already attempted this boot, recent processing, backoff, or interrupt"}
+    _tui_check_2_progress(host, "Rechecking the worker failure over SSH")
     if probe(host, "detect", grace_seconds) != signature:
         return {"outcome": "deferred", "reason": "live SSH check did not confirm the same worker failure"}
 
-    _tui_phase("Collecting diagnostics before worker reboot", label)
+    _tui_check_2_progress(host, "Collecting diagnostics before reboot")
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
     out_file = run_dir / f"{stamp}-{label}.md"
     if not collect_diagnostics(host, label, out_file, state, boot=0):
         return {"outcome": "failed", "reason": "pre-reboot diagnostics failed"}
     evidence = {"diagnostics": str(out_file)}
+    _tui_check_2_progress(host, "Diagnostics saved. Rechecking Fleetroll before reboot")
     if not check_fleetroll_data_freshness(freshness_seconds, args.freshness_min_pct):
         return {**evidence, "outcome": "deferred", "reason": "Fleetroll freshness check failed before reboot"}
     snapshot = fleetroll_worker_snapshot(host, filter_query=entry["candidate_filter"])
@@ -2334,9 +2385,10 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
     if problem:
         return {**evidence, "outcome": "deferred", "reason": problem}
     decisions: dict = {}
+    _tui_check_2_progress(host, "Rechecking Taskcluster before reboot")
     eligible = eligible_auto_hosts(
         [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
-        allow_recent_identity=True, decisions=decisions,
+        allow_recent_identity=True, allow_missing_worker=allow_missing_worker, decisions=decisions,
     )
     before = decisions.get(host, {}).get("taskcluster", {})
     identity = before.get("identity")
@@ -2349,7 +2401,7 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
             return {**evidence, "outcome": "deferred", "reason": "original expired claim could not be reconfirmed"}
         evidence["task_attempt_before_reboot"] = attempt
 
-    _tui_phase("Requesting SSH reboot", label)
+    _tui_check_2_progress(host, "Requesting SSH reboot")
     host_state[boot_key] = signature["boot_id"]
     save_state(state)
     if _interrupt_count:
@@ -2369,13 +2421,13 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
         recovery = {"outcome": "failed", "reason": "SSH reboot command failed"}
     else:
         recovery = {"outcome": "unverified", "reason": "new boot with a ready worker could not be verified"}
-        _tui_phase("Waiting for a new boot and ready worker", label)
+        _tui_check_2_progress(host, "Waiting for a new boot and ready worker")
         deadline = time.monotonic() + SSH_REBOOT_WAIT_SECONDS
         while not _interrupt_count and time.monotonic() < deadline:
             ready = probe(host, "verify", grace_seconds, signature)
             if ready and ready["boot_id"] != signature["boot_id"]:
                 evidence["post_reboot"] = ready
-                _tui_phase("Verifying Taskcluster contact after reboot", label)
+                _tui_check_2_progress(host, "Verifying Taskcluster contact after reboot")
                 post: dict = {}
                 contacted = eligible_auto_hosts(
                     [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
@@ -2408,6 +2460,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
             or recently_processed(label) or is_skipped(state, host) or _interrupt_count):
         return {"outcome": "deferred", "reason": "already attempted this boot, recent processing, backoff, or interrupt"}
 
+    _tui_check_2_progress(host, "Rechecking Fleetroll before GDM restart")
     if not check_fleetroll_data_freshness(freshness_seconds, args.freshness_min_pct):
         return {"outcome": "deferred", "reason": "Fleetroll freshness check failed before GDM restart"}
     # Recheck Check 2 selection, including the absence of an operator note.
@@ -2418,6 +2471,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
     if problem:
         return {"outcome": "deferred", "reason": problem}
     decisions: dict = {}
+    _tui_check_2_progress(host, "Rechecking Taskcluster before GDM restart")
     eligible = eligible_auto_hosts(
         [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
         allow_recent_identity=True, allow_missing_worker=True, decisions=decisions,
@@ -2430,7 +2484,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
     if not expected_identity or expected_identity != original_identity:
         return {"outcome": "deferred", "reason": "Taskcluster identity changed after diagnosis"}
 
-    _tui_phase("Restarting GDM and verifying worker readiness", label)
+    _tui_check_2_progress(host, "Requesting GDM restart")
     # Persist the attempt before SSH. A timeout may mean the request already ran.
     host_state["gdm_restart_boot_id"] = signature["boot_id"]
     save_state(state)
@@ -2452,6 +2506,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
         recovery = {"outcome": "failed", "reason": "GDM restart command failed"}
     else:
         recovery = {"outcome": "unverified", "reason": "worker readiness after the GDM restart could not be verified"}
+        _tui_check_2_progress(host, "Waiting for GDM and worker readiness")
         deadline = time.monotonic() + GDM_VERIFY_WAIT_SECONDS
         while not _interrupt_count and time.monotonic() < deadline:
             ready = gdm_probe_evidence(host, "verify", grace_seconds, signature)
@@ -2459,7 +2514,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
                     and ready["gdm_invocation"] != signature["gdm_invocation"]):
                 evidence["worker_ready"] = ready
                 post: dict = {}
-                _tui_phase("Verifying Taskcluster contact after GDM restart", label)
+                _tui_check_2_progress(host, "Verifying Taskcluster contact after GDM restart")
                 contacted = eligible_auto_hosts(
                     [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
                     allow_recent_identity=True, activity_since=requested_at, decisions=post,

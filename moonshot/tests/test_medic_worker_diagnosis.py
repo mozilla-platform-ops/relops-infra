@@ -135,7 +135,7 @@ def fleetroll_report():
 def test_fleetroll_definitive_result_precedes_probe(monkeypatch, fleetroll_report, status, state):
     fleetroll_report["zombie"]["status"] = status
     def run(command, **kwargs):
-        assert command == ["uv", "run", "fleetroll", "host", "diagnose", HOST, "--json"]
+        assert command == ["uv", "run", "--no-active", "fleetroll", "host", "diagnose", HOST, "--json"]
         assert kwargs["timeout"] == 45 and kwargs["check"] is False
         assert kwargs["cwd"] == mm.FLEETROLL_DIR
         return mm.subprocess.CompletedProcess(command, 0, json.dumps(fleetroll_report), "sensitive stderr")
@@ -538,7 +538,7 @@ def test_tui_shows_scan_details_and_dated_single_row_logs(monkeypatch, tmp_path)
         ("    Filter  healthy=n", "muted"),
         ("    ms126  Deferred · latest host audit did not succeed", "attention"),
         ("    ms155  Not diagnosed · Fleetroll health match", "attention"),
-        ("    ms274  Recovered · Task resolution stall (claim-expired task) · new boot and worker ready",
+        ("    ms274  Recovered · new boot and worker ready · Task resolution stall (claim-expired task)",
          "success"),
     ]
     assert tui.dashboard_lines(status)[-len(check_2):] == check_2

@@ -31,15 +31,18 @@ HOST_STATES = {
     "eligible": ("Eligible", "accent"),
     "failed": ("Failed", "error"),
     "gdm_autologin_stall": ("GDM autologin stall", "attention"),
+    "in_progress": ("In progress", "accent"),
     "live": ("Worker live", "accent"),
     "matched": ("Not diagnosed", "attention"),
     "not_zombie": ("No zombie found", "accent"),
+    "preview": ("Preview", "preview"),
     "rebooted": ("Reboot verified", "success"),
     "recovered": ("Recovered", "success"),
     "ssh_restored": ("SSH restored", "success"),
     "task_resolution_stall": ("Task resolution stall", "attention"),
     "unverified": ("Unverified", "attention"),
     "worker_oom": ("Worker OOM", "attention"),
+    "xsession_sharing_timeout": ("Xsession Sharing timeout", "attention"),
     "zombie": ("Confirmed zombie", "attention"),
 }
 HOST_GROUPS = (
@@ -128,7 +131,7 @@ def worker_lines(fleet_health: dict, diagnosis: dict, outcomes: dict) -> list[Li
         reason = event["reason"]
         if host in outcomes and (finding := findings.get(host)):
             diagnosis_label, _ = host_state(finding["state"])
-            reason = f"{diagnosis_label} ({finding['reason']}) · {reason}"
+            reason = f"{reason} · {diagnosis_label} ({finding['reason']})"
         if fleet_health and not fleet_health["alert"] and host not in matches:
             reason += " · Found during diagnosis"
         rows.append((f"    {host}  {label} · {reason}", tone))
