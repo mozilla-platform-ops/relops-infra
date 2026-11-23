@@ -195,6 +195,24 @@ def test_invalid_target_never_collects_diagnosis(monkeypatch):
     assert mm.diagnose_worker("invalid", startup_grace_seconds=900)["worker_state"] == "unverified"
 
 
+@pytest.mark.parametrize("evidence,reason", [
+    ({"ssh_rc": 124, "stderr": "ssh timeout"}, "SSH audit timed out"),
+    ({"ssh_rc": 255, "stderr": "ssh: Could not resolve hostname private.example", "error": "max_retries_exceeded"},
+     "SSH hostname lookup failed"),
+    ({"ssh_rc": 255, "stderr": "ssh: connect to host private.example port 22: Connection refused"},
+     "SSH connection refused"),
+    ({"ssh_rc": 255, "stderr": "cltbld@private.example: Permission denied (publickey)."},
+     "SSH authentication failed"),
+    ({"ssh_rc": 255, "stderr": "private command output"}, "SSH audit failed (exit 255)"),
+    ({"ssh_rc": 1, "error": "batch_timeout_exceeded"}, "Fleetroll audit batch timed out"),
+    ({"ssh_rc": 1}, "host audit command exited with status 1"),
+    ({}, "Fleetroll host audit failed (cause unavailable)"),
+])
+def test_worker_audit_reports_a_safe_specific_failure_reason(evidence, reason):
+    record = {"host": HOST, "ok": False, "ts": NOW.isoformat(), **evidence}
+    assert mm.worker_audit_problem(HOST, record, now=NOW, freshness_seconds=900) == reason
+
+
 @pytest.fixture
 def selection(monkeypatch):
     record = {"host": HOST, "ts": datetime.datetime.now(datetime.UTC).isoformat(), "ok": True}
@@ -523,7 +541,7 @@ def test_tui_shows_scan_details_and_dated_single_row_logs(monkeypatch, tmp_path)
                    hosts={host: {"state": "matched", "reason": "Fleetroll health match"}
                           for host in ("ms126", "ms155", "ms274")})
     mm._tui_result("diagnosis", hosts={
-        "ms126": {"state": "deferred", "reason": "latest host audit did not succeed"},
+        "ms126": {"state": "deferred", "reason": "SSH audit timed out"},
         "ms274": {"state": "task_resolution_stall", "reason": "claim-expired task"},
     })
     mm.log_check_2_intervention({
@@ -536,7 +554,7 @@ def test_tui_shows_scan_details_and_dated_single_row_logs(monkeypatch, tmp_path)
     check_2 = [
         (f"  Check 2 · Fleetroll health · 3 hosts matched at scan time · {timestamp}", ""),
         ("    Filter  healthy=n", "muted"),
-        ("    ms126  Deferred · latest host audit did not succeed", "attention"),
+        ("    ms126  Deferred · SSH audit timed out", "attention"),
         ("    ms155  Not diagnosed · Fleetroll health match", "attention"),
         ("    ms274  Recovered · new boot and worker ready · Task resolution stall (claim-expired task)",
          "success"),
@@ -633,7 +651,7 @@ def test_auto_prints_diagnoses_without_reset_candidates(
     monkeypatch.setattr(mm, "recover_reachable_zombie", recover)
     records, calls = selection
     second = mm.worker_fqdn("ms026")
-    records[second] = {**records[HOST], "host": second, "ok": False}
+    records[second] = {**records[HOST], "host": second, "ok": False, "ssh_rc": 124, "stderr": "ssh timeout"}
 
     with pytest.raises(SystemExit) as exc:
         mm.main()
@@ -644,7 +662,7 @@ def test_auto_prints_diagnoses_without_reset_candidates(
     output = capsys.readouterr().out
     assert f"1 diagnosed, {zombies}, 1 deferred" in output
     assert f"ms025  {state} — test diagnosis" in output
-    assert "ms026  deferred — latest host audit did not succeed" in output
+    assert "ms026  deferred — SSH audit timed out" in output
     assert "Action:" not in output
     assert "medic_worker_diagnosis" not in output
     report_path, = results_base.rglob("*-worker-diagnosis.json")

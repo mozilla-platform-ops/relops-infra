@@ -39,10 +39,12 @@ The loop is:
 
    Medic runs `fleetroll gather tc --use-historical-identity` for the eligible hosts, then
    reads a new JSON snapshot. Both the successful TC observation and latest
-   lookup are checked per host even if gather exits 2 for incomplete collection;
-   a failed host does not block other hosts with independently valid evidence.
-   Other command failures skip the batch. Both the observation and latest
-   lookup must match all four identity fields and the exact historical provenance.
+   lookup are checked per host even if gather exits 2. Fleetroll uses that
+   status for incomplete collection and other command errors. Medic logs a
+   host shortfall with zero pool API and task status errors as informational.
+   API errors and evidence that fails per-host validation still produce
+   warnings. Other nonzero gather exits skip the batch. Both the observation
+   and latest lookup must match all four identity fields and the exact historical provenance.
    The lookup must have started during this check, remain younger than the
    configured freshness requirement (and under one hour), and link to the retained
    successful observation. Activity must be known and more than four hours old
@@ -385,10 +387,12 @@ Generate the experimental browser report with `uv run moonshot_medic_overview2.p
 Open `moonshot_debugging_results/OVERVIEW2.html` to search hosts, expand a
 30-day activity timeline, or select a day in the reset and remediation chart.
 The report shows iLO resets and Check 2 SSH reboots and GDM restarts
-separately. It shows the source check when saved records identify it.
-Counts include failed and unverified attempts. Deferrals appear in the
-timeline. The generator reads saved Medic state and scan records and writes
-a fresh snapshot.
+separately. Host rows show the last remediation. The expanded timeline
+shows recovery actions and their outcomes, with diagnostic reports and
+other findings under **Diagnostics and other activity**. The report shows
+the source check when saved records identify it. Counts include failed
+and unverified attempts. The generator reads saved Medic state and scan
+records and writes a fresh snapshot.
 
 ## Dependencies
 

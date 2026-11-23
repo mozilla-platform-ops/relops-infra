@@ -36,6 +36,8 @@
     .host-row .number { min-width: 7rem; }
     .host-detail > td { background: var(--inset); padding: 1rem; }
     .host-detail h3 { margin-bottom: .3rem; }
+    .supporting-events { margin-top: .85rem; }
+    .supporting-events summary { cursor: pointer; color: var(--accent); }
     .timeline { min-width: 40rem; margin-top: .6rem; }
     .timeline td:first-child { white-space: nowrap; }
     .timeline td:nth-child(3) { min-width: 10rem; }
@@ -108,7 +110,7 @@
           <select class="control" id="filter" aria-label="Filter hosts">
             <option value="all">All hosts</option>
             <option value="backoff">In backoff</option>
-            <option value="failure">Failed in last 7 days</option>
+            <option value="failure">Remediation failed in last 7 days</option>
             <option value="diagnosed">Latest Check 2 findings</option>
             <option value="repeated">2+ iLO resets in last 30 days</option>
             <option value="remediated">Check 2 remediation in last 30 days</option>
@@ -120,7 +122,7 @@
         <table id="hosts">
           <thead><tr>
             <th scope="col"><button type="button" data-sort="label">Host</button></th>
-            <th scope="col"><button type="button" data-sort="time">Last action</button></th>
+            <th scope="col"><button type="button" data-sort="time">Last remediation</button></th>
             <th scope="col"><button type="button" data-sort="resets30">iLO resets · 30d</button></th>
             <th scope="col"><button type="button" data-sort="remediations30">Check 2 remediations · 30d</button></th>
             <th scope="col"><button type="button" data-sort="failureStreak">Reset failure streak</button></th>
@@ -286,7 +288,7 @@
     function renderMetrics() {
       for (const [label, value, filter, recent] of [
         ["Hosts in backoff", report.stats.backoff, "backoff"],
-        ["Hosts with failures · 7d", report.stats.recentFailures, "failure"],
+        ["Hosts with remediation failures · 7d", report.stats.recentFailures, "failure"],
         ["iLO resets · 7d", report.stats.resets7, null, report.stats.resets24],
         ["Check 2 remediations · 7d", report.stats.remediations7, null, report.stats.remediations24],
       ]) {
@@ -370,26 +372,10 @@
       if (event.time_note) cell.append(node("p", event.time_note, "reason"));
     }
 
-    function timeline(host) {
-      const detail = node("tr", undefined, "host-detail");
-      detail.id = "events-" + host.host;
-      const cell = detail.insertCell();
-      cell.colSpan = 5;
-      const hostname = node("p", undefined, "secondary");
-      hostname.append(hostWithOS(node("span", host.host), host.label));
-      cell.append(node("h3", host.label + " · Activity in the last 30 days"), hostname);
-      const os = report.hostOS?.[host.label];
-      if (os) {
-        const observed = node("p", "OS last observed in diagnostics ", "secondary");
-        observed.append(stamp(os.observed_at));
-        cell.append(observed);
-      }
-      if (!host.events.length) {
-        cell.append(node("p", "No recorded events in this window.", "empty"));
-        return detail;
-      }
+    function eventTable(events, label) {
       const wrapper = node("div", undefined, "table-scroll");
       const table = node("table", undefined, "timeline");
+      table.setAttribute("aria-label", label);
       const header = table.createTHead().insertRow();
       for (const label of ["Time", "Source", "Action", "Outcome", "Evidence"]) {
         const heading = node("th", label);
@@ -397,7 +383,7 @@
         header.append(heading);
       }
       const body = table.createTBody();
-      for (const event of host.events) {
+      for (const event of events) {
         const row = body.insertRow();
         appendEventTime(row.insertCell(), event, true);
         row.insertCell().textContent = checkLabel(event);
@@ -414,7 +400,36 @@
         row.insertCell().append(evidence);
       }
       wrapper.append(table);
-      cell.append(wrapper);
+      return wrapper;
+    }
+
+    function timeline(host) {
+      const detail = node("tr", undefined, "host-detail");
+      detail.id = "events-" + host.host;
+      const cell = detail.insertCell();
+      cell.colSpan = 5;
+      const hostname = node("p", undefined, "secondary");
+      hostname.append(hostWithOS(node("span", host.host), host.label));
+      cell.append(node("h3", host.label + " · Remediation in the last 30 days"), hostname);
+      const os = report.hostOS?.[host.label];
+      if (os) {
+        const observed = node("p", "OS last observed in diagnostics ", "secondary");
+        observed.append(stamp(os.observed_at));
+        cell.append(observed);
+      }
+      if (host.events.length) {
+        cell.append(eventTable(host.events, "Remediation activity"));
+      } else {
+        cell.append(node("p", "No remediations recorded in this window.", "empty"));
+      }
+      if (host.supportingEvents.length) {
+        const supporting = node("details", undefined, "supporting-events");
+        supporting.append(
+          node("summary", "Diagnostics and other activity · " + host.supportingEvents.length),
+          eventTable(host.supportingEvents, "Diagnostics and other activity")
+        );
+        cell.append(supporting);
+      }
       return detail;
     }
 
@@ -453,7 +468,7 @@
         lastAction.append(summary);
         appendEventTime(lastAction, host.lastAction);
       }
-      else lastAction.append(node("span", "No recorded action", "muted"));
+      else lastAction.append(node("span", "No recorded remediation", "muted"));
       recoveryCell(row.insertCell(), host.resets30, host.lastReset, false);
       recoveryCell(row.insertCell(), host.remediations30, host.lastRemediation, true);
       const streak = row.insertCell();

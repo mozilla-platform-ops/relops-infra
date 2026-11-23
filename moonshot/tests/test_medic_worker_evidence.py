@@ -376,15 +376,31 @@ def test_gather_exit_alone_never_authorizes_recovery(
     ) == ([HOST] if allowed else [])
 
 
-def test_failed_fleetroll_command_surfaces_stderr(monkeypatch, capsys):
+@pytest.mark.parametrize("returncode,stderr,warning,message", [
+    (2, "", True, "no error summary"),
+    (2, "Usage: invalid gather option", True, "invalid gather option"),
+    (1, "Taskcluster collection incomplete", True, "Taskcluster collection incomplete"),
+    (2, "ERROR: Taskcluster collection incomplete: 1 host(s) not collected, "
+        "0 pool API error(s), 0 task status error(s); gather-tc -v for details", False,
+        "Taskcluster collection incomplete for 1 host. Checking fresh per-host evidence."),
+    (2, "ERROR: Taskcluster collection incomplete: 1 host(s) not collected, "
+        "1 pool API error(s), 0 task status error(s); gather-tc -v for details", True, "1 pool API error"),
+    (2, "ERROR: Taskcluster collection incomplete: 1 host(s) not collected, "
+        "0 pool API error(s), 1 task status error(s); gather-tc -v for details", True, "1 task status error"),
+])
+def test_fleetroll_gather_logs_collection_shortfall_once_at_the_right_severity(
+    monkeypatch, capsys, returncode, stderr, warning, message,
+):
     def fail(*args, **kwargs):
-        raise mm.subprocess.CalledProcessError(2, "fleetroll", stderr="Taskcluster collection incomplete")
+        raise mm.subprocess.CalledProcessError(returncode, "fleetroll", stderr=stderr)
 
     monkeypatch.setattr(mm.subprocess, "run", fail)
     with pytest.raises(mm.subprocess.CalledProcessError):
         mm._fleetroll_command("gather", "tc", "hosts.list")
     output = capsys.readouterr()
-    assert "Taskcluster collection incomplete" in output.out + output.err
+    line, = (output.out + output.err).splitlines()
+    assert message in line
+    assert ("[WARN]" in line) == warning
 
 
 @pytest.mark.parametrize("payload", ["null", "[]", "bad", json.dumps({HOST: None}),

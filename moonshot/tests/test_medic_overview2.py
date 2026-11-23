@@ -113,12 +113,15 @@ def test_report_combines_saved_actions_with_completed_scan_findings(tmp_path):
                                "remediations24": 0, "remediations7": 0}
     assert row["backoffReason"] == "3 consecutive reset failures"
     assert row["latest"]["outcome"] == "Deferred"
-    assert row["lastAction"]["outcome"] == "Diagnostics saved"
-    assert row["lastAction"]["reason"] == "Collected"
-    assert row["lastAction"]["links"] == [{"label": "Host audit", "href": "20261118/worker-audit.md"}]
-    assert sum(event["action"] == "Collect diagnostics" for event in row["events"]) == 1
-    assert sum(event["action"] == "Worker diagnosis" for event in row["events"]) == 1
-    assert any(event["action"] == "Recovery" and event["outcome"] == "Deferred" for event in row["events"])
+    assert row["lastAction"]["action"] == "iLO reset"
+    assert {event["action"] for event in row["events"]} == {"iLO reset"}
+    assert [event["action"] for event in row["supportingEvents"]] == [
+        "Worker diagnosis", "Recovery", "Collect diagnostics",
+    ]
+    diagnostics = row["supportingEvents"][-1]
+    assert diagnostics["outcome"] == "Diagnostics saved"
+    assert diagnostics["reason"] == "Collected"
+    assert diagnostics["links"] == [{"label": "Host audit", "href": "20261118/worker-audit.md"}]
     scan = result["latestScan"]
     assert scan["health"] == "1 host matched"
     finding, = scan["findings"]
@@ -206,3 +209,16 @@ def test_generator_writes_a_separate_html_snapshot(tmp_path):
     assert original.read_text() == "original"
     assert data["hosts"][0]["host"] == HOST
     assert data["hosts"][0]["latest"] is None
+
+
+def test_diagnostics_only_host_has_no_remediation_or_remediation_failure(tmp_path):
+    state = {"hosts": {HOST: {"action_history": [
+        {"timestamp": "2026-11-18T13:00:00Z", "action": "diagnostics", "success": False},
+    ]}}}
+    report = overview.build_report(tmp_path, state, {HOST}, dt.datetime(2026, 11, 18, 14, tzinfo=dt.UTC))
+    row, = report["hosts"]
+    assert row["lastAction"] is None
+    assert row["events"] == []
+    diagnostic, = row["supportingEvents"]
+    assert diagnostic["outcome"] == "Failed"
+    assert report["stats"]["recentFailures"] == 0

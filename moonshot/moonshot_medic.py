@@ -1294,8 +1294,21 @@ def _fleetroll_command(*args: str, timeout: int = 60) -> str:
             capture_output=True, text=True, check=True, timeout=timeout,
         )
     except subprocess.CalledProcessError as exc:
-        if exc.stderr and exc.stderr.strip():
-            warn(f"Fleetroll stderr: {exc.stderr.strip()}")
+        stderr = (exc.stderr or "").strip()
+        if args[:2] == ("gather", "tc") and exc.returncode == 2:
+            incomplete = re.fullmatch(
+                r"ERROR: Taskcluster collection incomplete: ([1-9][0-9]*) host\(s\) not collected, "
+                r"0 pool API error\(s\), 0 task status error\(s\); gather-tc -v for details",
+                stderr,
+            )
+            if incomplete:
+                count = incomplete[1]
+                info(f"Taskcluster collection incomplete for {count} {'host' if count == '1' else 'hosts'}. "
+                     "Checking fresh per-host evidence.")
+            else:
+                warn(f"Fleetroll TC gather exited with status 2: {stderr or 'no error summary'}")
+        elif stderr:
+            warn(f"Fleetroll stderr: {stderr}")
         raise
     if result.stderr.strip():
         warn(f"Fleetroll stderr: {result.stderr.strip()}")
@@ -1572,7 +1585,6 @@ def eligible_auto_hosts(hosts: list[str], *, freshness_seconds: int,
                 # Exit 2 can also signal other errors: it authorizes nothing.
                 # The snapshot below must prove a successful lookup from this
                 # run independently for every host, including exact provenance.
-                warn("Fleetroll TC gather exited with status 2; checking fresh per-host evidence")
             after = fleetroll_worker_snapshot(host_file.name)
         now = datetime.datetime.now(datetime.timezone.utc)
         allowed = []
@@ -1823,10 +1835,14 @@ def diagnose_worker_probe(fqdn: str, *, startup_grace_seconds: int) -> dict:
 
 def worker_audit_problem(host: str, record: object, *, now: datetime.datetime,
                          freshness_seconds: int) -> str | None:
+    if record is None:
+        return "host missing from Fleetroll audit snapshot"
     if not isinstance(record, dict) or record.get("host") != host:
         return "invalid host record"
+    if "ok" not in record and not record.get("ts"):
+        return "no Fleetroll host audit recorded"
     if record.get("ok") is not True:
-        return "latest host audit did not succeed"
+        return failed_host_audit_reason(record)
     try:
         age = (now - _evidence_timestamp(record.get("ts"))).total_seconds()
         if not 0 <= age < freshness_seconds:
@@ -1834,6 +1850,37 @@ def worker_audit_problem(host: str, record: object, *, now: datetime.datetime,
     except (ValueError, TypeError, OverflowError):
         return "invalid host audit timestamp"
     return None
+
+
+def failed_host_audit_reason(record: dict) -> str:
+    error = record.get("error")
+    if error == "batch_timeout_exceeded":
+        return "Fleetroll audit batch timed out"
+    rc = record.get("ssh_rc")
+    if rc == 124:
+        return "SSH audit timed out"
+    if rc == 255:
+        # Match known OpenSSH messages without copying raw stderr into reports.
+        stderr = record.get("stderr")
+        if isinstance(stderr, str):
+            stderr = stderr[:4096]
+            for text, reason in (
+                ("Could not resolve hostname", "SSH hostname lookup failed"),
+                ("Connection timed out", "SSH connection timed out"),
+                ("Connection refused", "SSH connection refused"),
+                ("Network is unreachable", "SSH network unreachable"),
+                ("No route to host", "SSH has no route to host"),
+                ("Permission denied", "SSH authentication failed"),
+                ("Host key verification failed", "SSH host key verification failed"),
+            ):
+                if text in stderr:
+                    return reason
+        if error == "max_retries_exceeded":
+            return "SSH audit failed after retries"
+        return "SSH audit failed (exit 255)"
+    if type(rc) is int and 0 < rc < 255:
+        return f"host audit command exited with status {rc}"
+    return "Fleetroll host audit failed (cause unavailable)"
 
 
 def run_worker_recovery_probe(host: str, program: str, mode: str, grace_seconds: int,

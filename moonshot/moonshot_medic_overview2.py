@@ -30,6 +30,7 @@ DIAGNOSIS_NAMES = {
     "gdm_autologin_stall": "GDM autologin stall",
     "task_resolution_stall": "Task resolution stall",
     "worker_oom": "Worker OOM",
+    "xsession_sharing_timeout": "Xsession Sharing timeout",
     "unverified": "Unverified",
 }
 OUTCOMES = {
@@ -42,6 +43,7 @@ OUTCOMES = {
 }
 VERIFIED_ACTIONS = {"iLO reset": "SSH restored", "Clock repair": "Clock repair verified"}
 CHECK_2_ACTIONS = {"SSH reboot", "GDM restart"}
+REMEDIATION_ACTIONS = {"iLO reset", "Clock repair", *CHECK_2_ACTIONS}
 SCAN_CHECKS = {"confirmed auto": "Check 1", "manual recovery": "Manual"}
 
 
@@ -339,9 +341,9 @@ def build_report(root: Path, state: dict, inventory: set[str], now: dt.datetime)
             if event.time[:10] in trend:
                 trend[event.time[:10]][fqdn, label, event.action, event.check, event.trigger, category] += 1
 
-        last_action = next((event for event in events
-                            if event.action != "Worker diagnosis" and event.outcome != "Deferred"), None)
-        failure = next((event for event in events if event.tone == "failure" and event.time >= older_than_7d), None)
+        remediations = [event for event in events if event.action in REMEDIATION_ACTIONS]
+        last_action = next((event for event in remediations if event.outcome != "Deferred"), None)
+        recent_failure = any(event.tone == "failure" and event.time >= older_than_7d for event in remediations)
         until = utc_time(host.get("skip_until"))
         streak = host.get("consecutive_reset_failures", 0)
         backoff = until if until > current_time else ""
@@ -355,11 +357,13 @@ def build_report(root: Path, state: dict, inventory: set[str], now: dt.datetime)
             "host": fqdn, "label": label, "backoff": backoff, "backoffReason": backoff_reason,
             "latest": asdict(events[0]) if events else None,
             "lastAction": asdict(last_action) if last_action else None,
-            "recentFailure": bool(failure), "failureStreak": streak,
+            "recentFailure": recent_failure, "failureStreak": streak,
             "resets30": recent_counts["ilo"], "remediations30": recent_counts["remediation"],
             "lastReset": asdict(last_recovery["ilo"]) if "ilo" in last_recovery else None,
             "lastRemediation": asdict(last_recovery["remediation"]) if "remediation" in last_recovery else None,
-            "events": [asdict(event) for event in events if event.time >= cutoff],
+            "events": [asdict(event) for event in remediations if event.time >= cutoff],
+            "supportingEvents": [asdict(event) for event in events
+                                 if event.time >= cutoff and event.action not in REMEDIATION_ACTIONS],
         })
     return {
         "generated": utc_time(now.isoformat()),
