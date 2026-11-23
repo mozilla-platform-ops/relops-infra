@@ -79,11 +79,20 @@ def test_unreachable_override_worker_with_confirmed_inactivity_is_eligible(evide
     assert problem(evidence) is None
 
 
-@pytest.mark.parametrize("activity", [stamp(seconds=10), stamp(hours=4), stamp(hours=-1), None,
-                                      "invalid", "2026-11-05T01:00:00"])
-def test_active_or_unknown_override_worker_is_never_eligible(evidence, activity):
+@pytest.mark.parametrize("activity,reason", [
+    (stamp(seconds=10), "last Taskcluster activity was 0:00:05 before lookup start "
+                        "(requires >4:00:00 of inactivity)"),
+    (stamp(hours=4, seconds=5), "last Taskcluster activity was 4:00:00 before lookup start "
+                               "(requires >4:00:00 of inactivity)"),
+    (stamp(seconds=4), "Taskcluster activity timestamp is 0:00:01 after lookup start"),
+    (stamp(hours=-1), "Taskcluster activity timestamp is 1:00:05 after lookup start"),
+    (None, "invalid or missing Taskcluster timestamp"),
+    ("invalid", "invalid or missing Taskcluster timestamp"),
+    ("2026-11-05T01:00:00", "invalid or missing Taskcluster timestamp"),
+])
+def test_active_or_unknown_override_worker_is_never_eligible(evidence, activity, reason):
     evidence["taskcluster"]["last_date_active"] = activity
-    assert problem(evidence)
+    assert problem(evidence) == reason
 
 
 @pytest.mark.parametrize("state", ["running", "pending"])
@@ -253,6 +262,27 @@ def test_batch_queries_exact_identity_then_checks_activity(evidence, fleetroll, 
         [HOST], freshness_seconds=900, max_identity_age_hours=168,
     ) == ([] if active else [HOST])
     assert [cmd[:2] for cmd in fleetroll] == [("host", "monitor"), ("gather", "tc"), ("host", "monitor")]
+
+
+def test_check_2_activity_threshold_keeps_check_1_at_four_hours(evidence, fleetroll):
+    tc = evidence["taskcluster"]
+    tc["last_date_active"] = stamp(hours=2)
+    options = {"freshness_seconds": 900, "max_identity_age_hours": 168}
+    check_2 = {**options, "min_inactivity_seconds": mm.CHECK_2_INACTIVITY_SECONDS, "allow_recent_identity": True}
+    decisions = {}
+
+    assert mm.eligible_auto_hosts([HOST], **options, decisions=decisions) == []
+    assert "requires >4:00:00" in decisions[HOST]["reason"]
+    assert mm.eligible_auto_hosts([HOST], **check_2) == [HOST]
+
+    tc["last_date_active"] = stamp(hours=1)
+    assert mm.eligible_auto_hosts([HOST], **check_2, decisions=decisions) == []
+    assert "requires >1:00:00" in decisions[HOST]["reason"]
+
+    tc["last_date_active"] = stamp(hours=2)
+    tc["record"]["task_state"] = "running"
+    assert mm.eligible_auto_hosts([HOST], **check_2, decisions=decisions) == []
+    assert decisions[HOST]["reason"] == "worker has an active Taskcluster task"
 
 
 def test_check_1_keeps_only_ssh_connection_timeouts(monkeypatch):

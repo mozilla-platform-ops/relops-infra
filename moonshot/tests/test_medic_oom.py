@@ -99,6 +99,8 @@ def test_oom_recovery_revalidates_and_verifies_worker_contact(monkeypatch, tmp_p
         return True
 
     def eligible(hosts, *, decisions, activity_since=None, **kwargs):
+        if activity_since is None:
+            assert kwargs["min_inactivity_seconds"] == 3600
         steps.append("tc-before" if activity_since is None else "tc-after")
         identity = {**IDENTITY, "worker_type": "different"} if blocked == "identity_changed" else IDENTITY
         decisions[HOST] = {"taskcluster": {"identity": identity}}

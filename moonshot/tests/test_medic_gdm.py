@@ -97,6 +97,8 @@ def test_gdm_recovery_rechecks_tc_and_records_only_one_attempt_per_boot(monkeypa
 
     def eligible(hosts, *, decisions, allow_missing_worker=False, activity_since=None, **kwargs):
         assert allow_missing_worker == (activity_since is None)
+        if activity_since is None:
+            assert kwargs["min_inactivity_seconds"] == 3600
         steps.append("tc-before" if activity_since is None else "tc-after")
         decisions[HOST] = {"taskcluster": {"identity": IDENTITY}}
         return hosts

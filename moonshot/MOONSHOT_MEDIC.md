@@ -213,9 +213,11 @@ standalone `--diagnose-workers` scan starts with unnoted workers with `TC_ACT>4h
 
 Diagnosis candidates have no Fleetroll note. Medic requires configured inventory
 membership, a successful host audit within the freshness requirement, a trusted
-worker identity, and a new exact-identity TC lookup confirming activity over
-four hours old or an explicit worker-missing result. GDM and Xsession recovery
-can use a worker-missing result. Running/pending tasks, unknown state for an
+worker identity, and a new exact-identity TC lookup. The lookup checks for more
+than one hour of inactivity before Check 2 diagnosis and again before recovery.
+Standalone `--diagnose-workers` requires more than four hours of inactivity on
+its fresh lookup. An explicit worker-missing result also qualifies for diagnosis,
+GDM recovery, and Xsession recovery. Running/pending tasks, unknown state for an
 identified task, identity contradictions, other lookup failures,
 lookups, recent processing, and failure backoff defer diagnosis. The normal
 four-hour minimum identity age is bypassed only in this diagnosis path; fleet

@@ -80,7 +80,9 @@ FLEETROLL_FRESHNESS_REQUIRED_SOURCES = {"host", "tc"}
 MOONSHOT_HOST_RE = re.compile(r'^t-linux64-ms-\d+\.test\.releng\.mdc[12]\.mozilla\.com$', re.IGNORECASE)
 MOONSHOT_OBSERVED_FILTER = "host~t-linux64-ms os=L sort:host:asc"
 RECOVERY_FILTER_FILE = "configs/filters/moonshots-hung.yaml"
-UNHEALTHY_MOONSHOTS_FILTER = "host~t-linux64-ms healthy=n tc_act>1h note= sort:host:asc"
+CHECK_2_INACTIVITY_HOURS = 1
+CHECK_2_INACTIVITY_SECONDS = CHECK_2_INACTIVITY_HOURS * 3600
+UNHEALTHY_MOONSHOTS_FILTER = f"host~t-linux64-ms healthy=n tc_act>{CHECK_2_INACTIVITY_HOURS}h note= sort:host:asc"
 INACTIVE_MOONSHOTS_FILTER = "host~t-linux64-ms tc_act>4h note= sort:host:asc"
 WORKER_EVIDENCE_SCHEMA_VERSION = 3
 HUNG_SECONDS = 4 * 60 * 60
@@ -1458,6 +1460,7 @@ def historical_identity_problem(record: dict, *, now: datetime.datetime,
 def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
                                lookup_started: datetime.datetime, freshness_seconds: int,
                                max_identity_age_hours: int,
+                               min_inactivity_seconds: int = HUNG_SECONDS,
                                allow_recent_identity: bool = False,
                                allow_missing_worker: bool = False,
                                activity_since: datetime.datetime | None = None) -> str | None:
@@ -1528,8 +1531,13 @@ def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
                 return "no fresh Taskcluster activity after recovery"
             return None if isinstance(tc.get("record"), dict) else "missing Taskcluster worker record"
         # Measure inactivity at query time, not after an unusually slow query.
-        if not (started - active).total_seconds() > HUNG_SECONDS:
-            return "worker is active or activity timestamp is future-dated"
+        inactivity = started - active
+        required_inactivity = datetime.timedelta(seconds=min_inactivity_seconds)
+        if active > started:
+            return f"Taskcluster activity timestamp is {-inactivity} after lookup start"
+        if inactivity <= required_inactivity:
+            return (f"last Taskcluster activity was {inactivity} before lookup start "
+                    f"(requires >{required_inactivity} of inactivity)")
     except (ValueError, TypeError, OverflowError):
         return "invalid or missing Taskcluster timestamp"
     raw = tc.get("record")
@@ -1542,6 +1550,7 @@ def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
 
 def eligible_auto_hosts(hosts: list[str], *, freshness_seconds: int,
                         max_identity_age_hours: int,
+                        min_inactivity_seconds: int = HUNG_SECONDS,
                         allow_recent_identity: bool = False,
                         allow_missing_worker: bool = False,
                         activity_since: datetime.datetime | None = None,
@@ -1593,6 +1602,7 @@ def eligible_auto_hosts(hosts: list[str], *, freshness_seconds: int,
                 after.get(host, {}), now=now, lookup_started=started,
                 freshness_seconds=freshness_seconds,
                 max_identity_age_hours=max_identity_age_hours,
+                min_inactivity_seconds=min_inactivity_seconds,
                 allow_recent_identity=allow_recent_identity,
                 allow_missing_worker=allow_missing_worker, activity_since=activity_since,
             )
@@ -2053,9 +2063,11 @@ def diagnose_reachable_workers(*, freshness_seconds: int, max_identity_age_hours
     decisions: dict = {}
     if candidates:
         _tui_phase("Checking Taskcluster before worker diagnosis", f"{len(candidates)} candidate hosts")
+    min_inactivity_seconds = CHECK_2_INACTIVITY_SECONDS if candidate_filter == UNHEALTHY_MOONSHOTS_FILTER else HUNG_SECONDS
     eligible = set(eligible_auto_hosts(
         candidates, freshness_seconds=freshness_seconds,
-        max_identity_age_hours=max_identity_age_hours, allow_recent_identity=True,
+        max_identity_age_hours=max_identity_age_hours, min_inactivity_seconds=min_inactivity_seconds,
+        allow_recent_identity=True,
         allow_missing_worker=True, decisions=decisions,
     ))
     for host in candidates:
@@ -2355,6 +2367,7 @@ def recover_reachable_zombie(host: str, args: argparse.Namespace, freshness_seco
     _tui_check_2_progress(host, "Rechecking Taskcluster before reboot")
     eligible = eligible_auto_hosts(
         [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
+        min_inactivity_seconds=CHECK_2_INACTIVITY_SECONDS,
         allow_recent_identity=True, decisions=decisions,
     )
     evidence.update(decisions.get(host, {}))
@@ -2435,6 +2448,7 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
     _tui_check_2_progress(host, "Rechecking Taskcluster before reboot")
     eligible = eligible_auto_hosts(
         [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
+        min_inactivity_seconds=CHECK_2_INACTIVITY_SECONDS,
         allow_recent_identity=True, allow_missing_worker=allow_missing_worker, decisions=decisions,
     )
     before = decisions.get(host, {}).get("taskcluster", {})
@@ -2521,6 +2535,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
     _tui_check_2_progress(host, "Rechecking Taskcluster before GDM restart")
     eligible = eligible_auto_hosts(
         [host], freshness_seconds=freshness_seconds, max_identity_age_hours=args.max_identity_age_hours,
+        min_inactivity_seconds=CHECK_2_INACTIVITY_SECONDS,
         allow_recent_identity=True, allow_missing_worker=True, decisions=decisions,
     )
     if not eligible or _interrupt_count:

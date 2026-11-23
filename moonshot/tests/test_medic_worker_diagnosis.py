@@ -232,6 +232,8 @@ def selection(monkeypatch):
     calls = []
     def eligible(hosts, **kwargs):
         assert kwargs["allow_recent_identity"] is True
+        expected_hours = 1 if commands[-1][-1] == mm.UNHEALTHY_MOONSHOTS_FILTER else 4
+        assert kwargs["min_inactivity_seconds"] == expected_hours * 3600
         return hosts
     monkeypatch.setattr(mm, "eligible_auto_hosts", eligible)
     def diagnose(host, **kwargs):
@@ -700,7 +702,12 @@ def test_recover_zombie_collects_and_revalidates_before_reboot(
     monkeypatch.setattr(mm, "collect_diagnostics", collect)
     monkeypatch.setattr(mm, "check_fleetroll_data_freshness", lambda *a: step("freshness", True))
     monkeypatch.setattr(mm, "fleetroll_worker_snapshot", lambda *a, **kw: step("audit", {HOST: record}) or {})
-    monkeypatch.setattr(mm, "eligible_auto_hosts", lambda *a, **kw: step("taskcluster", [HOST]))
+
+    def eligible(hosts, *, min_inactivity_seconds, **kwargs):
+        assert min_inactivity_seconds == 3600
+        return step("taskcluster", hosts)
+
+    monkeypatch.setattr(mm, "eligible_auto_hosts", eligible)
     monkeypatch.setattr(mm, "request_zombie_reboot", lambda *a: step("reboot", "requested"))
     monkeypatch.setattr(mm, "wait_for_zombie_reboot", lambda *a: step("verify", {"boot_id": "new"}))
     monkeypatch.setattr(mm, "save_state", lambda *a: None)
