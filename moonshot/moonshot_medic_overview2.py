@@ -31,6 +31,7 @@ DIAGNOSIS_NAMES = {
     "task_resolution_stall": "Task resolution stall",
     "worker_oom": "Worker OOM",
     "xsession_sharing_timeout": "Xsession Sharing timeout",
+    "terminal_autostart_timeout": "GNOME Terminal autostart timeout",
     "unverified": "Unverified",
 }
 OUTCOMES = {

@@ -44,6 +44,7 @@ from moonshot_lib import (
 )
 from moonshot_oom_probe import SIGNATURE_KEYS as OOM_SIGNATURE_KEYS
 from moonshot_task_stall_probe import SIGNATURE_KEYS as TASK_STALL_SIGNATURE_KEYS, TASK_ID as TASK_STALL_TASK_ID
+from moonshot_terminal_autostart_probe import SIGNATURE_KEYS as TERMINAL_AUTOSTART_SIGNATURE_KEYS
 from moonshot_xsession_probe import SIGNATURE_KEYS as XSESSION_SIGNATURE_KEYS
 
 FLEETROLL_DIR = Path.home() / "git/fleetroll_mvp"
@@ -1922,6 +1923,12 @@ def run_xsession_probe(host: str, mode: str, grace_seconds: int, signature: dict
     return run_worker_recovery_probe(host, program, mode, grace_seconds, signature)
 
 
+def run_terminal_autostart_probe(host: str, mode: str, grace_seconds: int, signature: dict | None = None):
+    program = (WORKER_PROCESS_INSPECTION + "\n" + (SCRIPT_DIR / "moonshot_terminal_autostart_probe.py").read_text()
+               + "\nif __name__ == '__main__':\n    sys.exit(main(collect))\n")
+    return run_worker_recovery_probe(host, program, mode, grace_seconds, signature)
+
+
 def run_task_stall_probe(host: str, mode: str, grace_seconds: int, signature: dict | None = None):
     program = (WORKER_PROCESS_INSPECTION + "\n" + (SCRIPT_DIR / "moonshot_task_stall_probe.py").read_text()
                + "\nif __name__ == '__main__':\n    sys.exit(main(collect))\n")
@@ -1995,8 +2002,15 @@ def xsession_probe_evidence(host: str, mode: str, grace_seconds: int, signature:
     return reboot_probe_evidence(run_xsession_probe, XSESSION_SIGNATURE_KEYS, host, mode, grace_seconds, signature)
 
 
+def terminal_autostart_probe_evidence(host: str, mode: str, grace_seconds: int, signature: dict | None = None) -> dict:
+    return reboot_probe_evidence(
+        run_terminal_autostart_probe, TERMINAL_AUTOSTART_SIGNATURE_KEYS, host, mode, grace_seconds, signature,
+        optional_timestamp="terminal_started_us",
+    )
+
+
 def reboot_probe_evidence(request_probe: Callable, signature_keys: tuple[str, ...], host: str, mode: str,
-                          grace_seconds: int, signature: dict | None) -> dict:
+                          grace_seconds: int, signature: dict | None, *, optional_timestamp: str | None = None) -> dict:
     try:
         result = request_probe(host, mode, grace_seconds, signature)
         if result.returncode != 0 or len(result.stdout) > 4096:
@@ -2007,7 +2021,13 @@ def reboot_probe_evidence(request_probe: Callable, signature_keys: tuple[str, ..
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", str(evidence.get("boot_id", ""))
         ) or not all(type(evidence.get(key)) is int and evidence[key] > 0 for key in timestamps)):
             return {}
-        return {key: evidence[key] for key in ("boot_id", *timestamps)}
+        validated = {key: evidence[key] for key in ("boot_id", *timestamps)}
+        if optional_timestamp and mode != "verify":
+            stamp = evidence.get(optional_timestamp)
+            if stamp is not None and (type(stamp) is not int or stamp <= 0):
+                return {}
+            validated[optional_timestamp] = stamp
+        return validated
     except (OSError, subprocess.SubprocessError, ValueError):
         return {}
 
@@ -2087,6 +2107,10 @@ def diagnose_reachable_workers(*, freshness_seconds: int, max_identity_age_hours
                 diagnosis = {**diagnosis, "worker_state": "xsession_sharing_timeout",
                              "reason": "GNOME Sharing timed out and Xsession exited before worker startup",
                              "xsession": xsession}
+            elif terminal := terminal_autostart_probe_evidence(host, "detect", startup_grace_seconds):
+                diagnosis = {**diagnosis, "worker_state": "terminal_autostart_timeout",
+                             "reason": "GNOME Terminal activation timed out before worker startup",
+                             "terminal_autostart": terminal}
             elif oom := oom_probe_evidence(host, "detect", startup_grace_seconds):
                 diagnosis = {**diagnosis, "worker_state": "worker_oom",
                              "reason": "host OOM killed the worker's terminal service", "oom": oom}
@@ -2139,6 +2163,10 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
         title += f", {gdm_stalls} GDM autologin {'stall' if gdm_stalls == 1 else 'stalls'}"
     if xsession_failures:
         title += f", {xsession_failures} Xsession Sharing {'timeout' if xsession_failures == 1 else 'timeouts'}"
+    terminal_timeouts = sum(entry.get("diagnosis", {}).get("worker_state") == "terminal_autostart_timeout"
+                            for entry in results)
+    if terminal_timeouts:
+        title += f", {terminal_timeouts} GNOME Terminal autostart {'timeout' if terminal_timeouts == 1 else 'timeouts'}"
     if worker_ooms:
         title += f", {worker_ooms} worker OOM"
     if task_stalls:
@@ -2165,7 +2193,9 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
     info(f"Worker diagnosis report: {report_path}", dashboard=False)
     candidates = [
         entry for entry in results
-        if entry.get("diagnosis", {}).get("worker_state") in ("gdm_autologin_stall", "xsession_sharing_timeout")
+        if entry.get("diagnosis", {}).get("worker_state") in (
+            "gdm_autologin_stall", "xsession_sharing_timeout", "terminal_autostart_timeout",
+        )
         or (entry.get("diagnosis", {}).get("worker_state") in ("zombie", "worker_oom", "task_resolution_stall")
             and entry.get("taskcluster", {}).get("latest_lookup_status") != "worker_missing")
     ]
@@ -2194,6 +2224,7 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
             ("zombie", "collect diagnostics, then reboot over SSH if idle"),
             ("gdm_autologin_stall", "restart GDM and verify worker registration"),
             ("xsession_sharing_timeout", "collect diagnostics, then reboot over SSH and verify Xsession and worker registration"),
+            ("terminal_autostart_timeout", "collect diagnostics, then reboot over SSH and verify worker registration"),
             ("worker_oom", "collect diagnostics, then reboot over SSH and verify worker registration"),
             ("task_resolution_stall", "recheck the expired claim, then reboot over SSH and verify worker registration"),
         ):
@@ -2221,6 +2252,13 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
                     entry, args, freshness_seconds, state, run_dir, diagnosis_key="xsession",
                     trigger="xsession_sharing_timeout", signature_keys=XSESSION_SIGNATURE_KEYS,
                     probe=xsession_probe_evidence, request_probe=run_xsession_probe, allow_missing_worker=True,
+                )
+            elif entry["diagnosis"]["worker_state"] == "terminal_autostart_timeout":
+                recovery = recover_worker_by_reboot(
+                    entry, args, freshness_seconds, state, run_dir, diagnosis_key="terminal_autostart",
+                    trigger="terminal_autostart_timeout", signature_keys=TERMINAL_AUTOSTART_SIGNATURE_KEYS,
+                    probe=terminal_autostart_probe_evidence, request_probe=run_terminal_autostart_probe,
+                    allow_missing_worker=True,
                 )
             elif entry["diagnosis"]["worker_state"] == "worker_oom":
                 recovery = recover_worker_oom(entry, args, freshness_seconds, state, run_dir)
@@ -2427,7 +2465,8 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
             or is_skipped(state, host) or _interrupt_count):
         return {"outcome": "deferred", "reason": "already attempted this boot, recent processing, backoff, or interrupt"}
     _tui_check_2_progress(host, "Rechecking the worker failure over SSH")
-    if probe(host, "detect", grace_seconds) != signature:
+    confirmed = probe(host, "detect", grace_seconds)
+    if any(confirmed.get(key) != value for key, value in signature.items()):
         return {"outcome": "deferred", "reason": "live SSH check did not confirm the same worker failure"}
 
     _tui_check_2_progress(host, "Collecting diagnostics before reboot")
@@ -2503,6 +2542,11 @@ def recover_worker_by_reboot(entry: dict, args: argparse.Namespace, freshness_se
                     break
                 recovery["reason"] = "new boot and workerReady observed but fresh Taskcluster contact was not verified"
             time.sleep(min(5, max(0, deadline - time.monotonic())))
+        if diagnosis_key == "terminal_autostart" and recovery["outcome"] == "unverified" and not _interrupt_count:
+            recurrent = probe(host, "detect", 0)
+            if recurrent and recurrent["boot_id"] != signature["boot_id"]:
+                evidence["post_reboot_timeout"] = recurrent
+                recovery["reason"] = "GNOME Terminal autostart timed out again after reboot"
     record_action(state, host, "ssh_reboot", recovery["outcome"] == "recovered", trigger=trigger,
                   outcome=recovery["outcome"], request=request, report=str(out_file))
     save_state(state)

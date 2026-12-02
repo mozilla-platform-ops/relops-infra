@@ -300,6 +300,23 @@ a normal reboot. Medic attempts this at most once per boot. Recovery requires
 a new boot, completed Puppet, active Xsession, a live worker that logged
 `workerReady`, and fresh Taskcluster contact for the original identity.
 
+#### Ubuntu 24.04 GNOME Terminal autostart timeout
+
+Medic checks for the worker desktop entry's GNOME Terminal D-Bus activation
+timeout in the current `cltbld` GNOME/X11 session. It requires same-boot Puppet
+completion, an enabled worker autostart entry that uses GNOME Terminal, and
+no worker launch, running worker or task, or operator hold. The report records
+the timeout and any terminal server activation. The server can start after the
+desktop entry has already failed.
+
+Check 2 preview reports the evidence. Confirmed auto mode saves diagnostics,
+rechecks Fleetroll and the Taskcluster identity, and confirms the same failure
+over SSH immediately before requesting one normal reboot per boot. Recovery
+requires a new boot, completed Puppet, a live worker with `workerReady`, and
+fresh Taskcluster contact for the original identity. A timeout on the new boot
+is reported as unverified and the existing 60-minute recency filter suppresses
+an immediate follow-up reboot. `--no-reset` keeps the check read-only.
+
 #### Ubuntu 24.04 worker OOM
 
 Medic checks an absent worker for a current-boot kernel `global_oom` and a

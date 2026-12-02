@@ -43,6 +43,7 @@ HOST_STATES = {
     "unverified": ("Unverified", "attention"),
     "worker_oom": ("Worker OOM", "attention"),
     "xsession_sharing_timeout": ("Xsession Sharing timeout", "attention"),
+    "terminal_autostart_timeout": ("GNOME Terminal autostart timeout", "attention"),
     "zombie": ("Confirmed zombie", "attention"),
 }
 HOST_GROUPS = (
