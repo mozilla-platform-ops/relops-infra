@@ -101,6 +101,27 @@ def test_active_task_blocks_reset_even_with_old_last_active(evidence, state):
     assert "active Taskcluster task" in problem(evidence)
 
 
+@pytest.mark.parametrize("record_status", ["stored_success", "missing"])
+def test_check_1_reports_fresh_missing_worker_as_deferred(evidence, record_status):
+    tc = evidence["taskcluster"]
+    tc["record_status"] = record_status
+    if record_status == "missing":
+        tc["record"] = None
+    tc["latest_lookup_status"] = "worker_missing"
+    attempt = tc["latest_lookup"]
+    attempt.update(status="worker_missing", successful_observation_ts=None)
+    reason = "worker missing from last known Taskcluster pool"
+    assert problem(evidence) == reason
+    assert problem(
+        evidence, allow_missing_worker=True, activity_since=STARTED,
+    ) == reason
+    attempt["started_ts"] = stamp(seconds=60)
+    assert "stale" in problem(evidence)
+    attempt["started_ts"] = STARTED.isoformat()
+    attempt["identity"]["worker_type"] = "wrong-pool"
+    assert "does not match" in problem(evidence)
+
+
 def test_gdm_path_accepts_only_a_fresh_exact_missing_worker_lookup(evidence):
     tc = evidence["taskcluster"]
     tc["latest_lookup_status"] = "worker_missing"
@@ -366,7 +387,7 @@ def test_incomplete_gather_keeps_only_successful_hosts(evidence, fleetroll, monk
     for obj in (failed["taskcluster"], failed["taskcluster"]["latest_lookup"]):
         obj["identity"] = other_identity
         obj["historical_baseline"] = deepcopy(baseline["provenance"])
-    failed["taskcluster"]["latest_lookup"].update(status=failed_status)
+    failed["taskcluster"]["latest_lookup"].update(status=failed_status, successful_observation_ts=None)
     failed["taskcluster"]["latest_lookup_status"] = failed_status
     calls = []
 
@@ -383,7 +404,11 @@ def test_incomplete_gather_keeps_only_successful_hosts(evidence, fleetroll, monk
         [HOST, other_host], freshness_seconds=900, max_identity_age_hours=168,
         decisions=decisions,
     ) == [HOST]
-    assert "did not succeed" in decisions[other_host]["reason"]
+    expected = (
+        "worker missing from last known Taskcluster pool" if failed_status == "worker_missing"
+        else "latest Taskcluster lookup did not succeed for the historical identity"
+    )
+    assert decisions[other_host]["reason"] == expected
     assert calls == [("host", "monitor"), ("gather", "tc"), ("host", "monitor")]
 
 

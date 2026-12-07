@@ -1476,8 +1476,7 @@ def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
             and (now - _evidence_timestamp(baseline["observation_ts"])).total_seconds() <= HUNG_SECONDS):
         return "host identity was successfully observed within the last four hours"
     tc = record.get("taskcluster")
-    if (allow_missing_worker and activity_since is None and isinstance(tc, dict)
-            and tc.get("latest_lookup_status") == "worker_missing"):
+    if isinstance(tc, dict) and tc.get("latest_lookup_status") == "worker_missing":
         attempt = tc.get("latest_lookup")
         identity = {key: baseline[key] for key in WORKER_IDENTITY_FIELDS}
         if (not isinstance(attempt, dict) or attempt.get("status") != "worker_missing"
@@ -1495,6 +1494,8 @@ def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
                 return "missing-worker lookup is stale or does not belong to this check"
         except (ValueError, TypeError, OverflowError):
             return "invalid missing-worker lookup timestamp"
+        if not allow_missing_worker or activity_since is not None:
+            return "worker missing from last known Taskcluster pool"
         retained = tc.get("record")
         if isinstance(retained, dict) and (retained.get("task_id") or retained.get("task_state")) and (
             retained.get("task_state") not in ("completed", "failed", "exception")
