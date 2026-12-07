@@ -2,6 +2,7 @@
 
 import contextlib
 import datetime
+import io
 import json
 import sys
 from copy import deepcopy
@@ -140,6 +141,54 @@ def test_gdm_path_accepts_only_a_fresh_exact_missing_worker_lookup(evidence):
     assert "does not match" in problem(evidence, **options)
 
 
+def set_missing_worker(evidence, monkeypatch):
+    task_id = "eXm-s-jlQ42Eg9mQ2iG-mQ"
+    tc = evidence["taskcluster"]
+    tc["observation_ts"] = stamp(hours=5)
+    tc["latest_lookup_status"] = "worker_missing"
+    tc["latest_lookup"].update(status="worker_missing", successful_observation_ts=None)
+    tc["record"].update(task_id=task_id, task_run_id=0, task_state="running")
+    run = {
+        "runId": 0, "state": "completed", "started": stamp(hours=6), "resolved": stamp(hours=4, seconds=1),
+        "workerGroup": IDENTITY["worker_group"], "workerId": IDENTITY["worker_id"],
+    }
+    status = {"taskId": task_id, "taskQueueId": f"{IDENTITY['provisioner']}/{IDENTITY['worker_type']}", "runs": [run]}
+    monkeypatch.setattr(mm, "urlopen", lambda url, timeout: io.BytesIO(json.dumps({"status": status}).encode()))
+    return run
+
+
+@pytest.mark.parametrize("change", ["none", "wrong_worker", "still_running", "recent_activity", "queue_error"])
+def test_check_1_confirms_missing_workers_last_run(evidence, monkeypatch, change):
+    run = set_missing_worker(evidence, monkeypatch)
+    if change == "wrong_worker":
+        run["workerId"] = "another-worker"
+    elif change == "still_running":
+        run["state"] = "running"
+    elif change == "recent_activity":
+        evidence["taskcluster"].update(observation_ts=stamp(hours=3), last_date_active=stamp(hours=3))
+    elif change == "queue_error":
+        def unavailable(*args, **kwargs):
+            raise TimeoutError
+        monkeypatch.setattr(mm, "urlopen", unavailable)
+    assert (problem(evidence, check_1=True) is None) == (change == "none")
+
+
+def test_check_1_rechecks_note_after_gather(evidence, fleetroll, monkeypatch):
+    command = mm._fleetroll_command
+
+    def noted_after_gather(*args, **kwargs):
+        if args[-2:] == ("--filter", "note=") and any(call[:2] == ("gather", "tc") for call in fleetroll):
+            return "{}"
+        return command(*args, **kwargs)
+
+    monkeypatch.setattr(mm, "_fleetroll_command", noted_after_gather)
+    decisions = {}
+    assert mm.eligible_auto_hosts(
+        [HOST], freshness_seconds=900, max_identity_age_hours=168, check_1=True, decisions=decisions,
+    ) == []
+    assert decisions[HOST]["reason"] == "host no longer matches the Fleetroll unnoted filter"
+
+
 def test_gdm_verification_requires_new_activity_on_the_pinned_identity(evidence):
     options = {"allow_recent_identity": True, "activity_since": NOW - datetime.timedelta(seconds=30)}
     assert "no fresh Taskcluster activity" in problem(evidence, **options)
@@ -267,7 +316,7 @@ def fleetroll(monkeypatch, evidence):
         if "--hostname-only" in args:
             return "\n".join(mm.worker_fqdn(f"ms{n:03d}") for n in range(31, 43))
         assert "--json" in args
-        if "--filter" in args:
+        if "--filter" in args and args[-1] != "note=":
             return "{}"  # No reachable workers qualify for the read-only diagnosis scan.
         return json.dumps({HOST: evidence})
 
@@ -472,8 +521,9 @@ def test_snapshot_rejects_invalid_contract(monkeypatch, payload):
     (False, False, False, False), (False, False, True, False),
     (True, False, False, False), (True, False, False, True),
 ])
+@pytest.mark.parametrize("missing_worker", [False, True])
 def test_auto_main_gates_actions_with_override_evidence(
-    monkeypatch, tmp_path, evidence, fleetroll, capsys, preview, active, missing_identity, no_reset,
+    monkeypatch, tmp_path, evidence, fleetroll, capsys, preview, active, missing_identity, no_reset, missing_worker,
 ):
     args = ["moonshot_medic.py", "--auto", "--once", "--no-voice", "--max-fleet-reset-pct", "100"]
     if not preview:
@@ -505,6 +555,8 @@ def test_auto_main_gates_actions_with_override_evidence(
     monkeypatch.setattr(mm, "reset_batch", reset)
     monkeypatch.setattr(mm, "remediate_clock_skew", lambda *a: None)
     monkeypatch.setattr(mm, "collect_diagnostics", lambda *a: True)
+    if missing_worker:
+        set_missing_worker(evidence, monkeypatch)
     if active:
         evidence["taskcluster"]["last_date_active"] = stamp(seconds=10)
     if missing_identity:

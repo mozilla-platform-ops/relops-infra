@@ -1464,8 +1464,9 @@ def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
                                min_inactivity_seconds: int = HUNG_SECONDS,
                                allow_recent_identity: bool = False,
                                allow_missing_worker: bool = False,
+                               check_1: bool = False,
                                activity_since: datetime.datetime | None = None) -> str | None:
-    """Require a fresh successful lookup pinned to this exact historical baseline."""
+    """Evaluate fresh lookup evidence pinned to the historical worker identity."""
     problem = historical_identity_problem(
         record, now=now, max_identity_age_hours=max_identity_age_hours,
     )
@@ -1494,6 +1495,8 @@ def automatic_recovery_problem(record: dict, *, now: datetime.datetime,
                 return "missing-worker lookup is stale or does not belong to this check"
         except (ValueError, TypeError, OverflowError):
             return "invalid missing-worker lookup timestamp"
+        if check_1 and activity_since is None:
+            return missing_worker_recovery_problem(tc, identity, started, min_inactivity_seconds)
         if not allow_missing_worker or activity_since is not None:
             return "worker missing from last known Taskcluster pool"
         retained = tc.get("record")
@@ -1555,24 +1558,29 @@ def eligible_auto_hosts(hosts: list[str], *, freshness_seconds: int,
                         min_inactivity_seconds: int = HUNG_SECONDS,
                         allow_recent_identity: bool = False,
                         allow_missing_worker: bool = False,
+                        check_1: bool = False,
                         activity_since: datetime.datetime | None = None,
                         lookup_timeout: int = 300,
                         decisions: dict | None = None) -> list[str]:
     """Refresh exact identities; only validated per-host evidence authorizes actions."""
     if not hosts:
         return []
+    snapshot_filter = "note=" if check_1 else None
     try:
         with tempfile.NamedTemporaryFile(mode="w+", suffix=".list") as host_file:
             host_file.write("\n".join(hosts) + "\n")
             host_file.flush()
-            before = fleetroll_worker_snapshot(host_file.name)
+            before = fleetroll_worker_snapshot(host_file.name, filter_query=snapshot_filter)
             now = datetime.datetime.now(datetime.timezone.utc)
             eligible = []
             for host in hosts:
-                problem = historical_identity_problem(
-                    before.get(host, {}), now=now,
-                    max_identity_age_hours=max_identity_age_hours,
-                )
+                if check_1 and host not in before:
+                    problem = "host no longer matches the Fleetroll unnoted filter"
+                else:
+                    problem = historical_identity_problem(
+                        before.get(host, {}), now=now,
+                        max_identity_age_hours=max_identity_age_hours,
+                    )
                 if problem:
                     warn(f"Skipping {short_label(host)}: {problem}")
                     if decisions is not None:
@@ -1594,19 +1602,25 @@ def eligible_auto_hosts(hosts: list[str], *, freshness_seconds: int,
                 # Fleetroll commits successful observations and failed lookup
                 # attempts before reporting incomplete collection with exit 2.
                 # Exit 2 can also signal other errors: it authorizes nothing.
-                # The snapshot below must prove a successful lookup from this
-                # run independently for every host, including exact provenance.
-            after = fleetroll_worker_snapshot(host_file.name)
+                # The snapshot below must prove a result from this run
+                # independently for every host, including exact provenance.
+            after = fleetroll_worker_snapshot(host_file.name, filter_query=snapshot_filter)
         now = datetime.datetime.now(datetime.timezone.utc)
         allowed = []
         for host in eligible:
+            if check_1 and host not in after:
+                reason = "host no longer matches the Fleetroll unnoted filter"
+                warn(f"Skipping {short_label(host)}: {reason}")
+                if decisions is not None:
+                    decisions[host] = {"reason": reason}
+                continue
             problem = automatic_recovery_problem(
                 after.get(host, {}), now=now, lookup_started=started,
                 freshness_seconds=freshness_seconds,
                 max_identity_age_hours=max_identity_age_hours,
                 min_inactivity_seconds=min_inactivity_seconds,
                 allow_recent_identity=allow_recent_identity,
-                allow_missing_worker=allow_missing_worker, activity_since=activity_since,
+                allow_missing_worker=allow_missing_worker, check_1=check_1, activity_since=activity_since,
             )
             tc = after.get(host, {}).get("taskcluster", {})
             if not isinstance(tc, dict):
@@ -1624,7 +1638,8 @@ def eligible_auto_hosts(hosts: list[str], *, freshness_seconds: int,
                     evidence.update({key: task.get(key) for key in ("task_id", "task_run_id", "task_state")})
                 if missing and not problem:
                     evidence["identity"] = tc["latest_lookup"]["identity"]
-                reason = ("fresh exact-identity lookup confirms worker missing" if missing else
+                reason = ("worker missing and Queue confirms the last known run finished" if missing and check_1 else
+                          "fresh exact-identity lookup confirms worker missing" if missing else
                           "fresh exact-identity lookup confirms post-restart activity" if activity_since else
                           "fresh exact-identity lookup confirms old Taskcluster activity")
                 decisions[host] = {
@@ -1955,32 +1970,75 @@ def task_stall_probe_evidence(host: str, mode: str, grace_seconds: int, signatur
         return {}
 
 
-def confirm_task_stall_attempt(stall: dict, tc: dict) -> dict:
-    """Verify the original Queue attempt, since an overall task status can describe a retry."""
-    task_id, run_id = stall["task_id"], tc.get("task_run_id")
-    identity = tc.get("identity")
-    if (not re.fullmatch(TASK_STALL_TASK_ID, task_id) or task_id != tc.get("task_id")
-            or type(run_id) is not int or not isinstance(identity, dict) or tc.get("task_state") != "exception"):
-        return {}
+def queue_run_history(task_id: str, run_id: int, identity: dict) -> tuple[dict, list[dict]] | None:
+    """Find the exact Queue run and check for an active retry on the same worker."""
+    if not isinstance(task_id, str) or not re.fullmatch(TASK_STALL_TASK_ID, task_id) or type(run_id) is not int:
+        return None
     try:
         with urlopen(f"https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/{task_id}/status", timeout=8) as response:
             status = json.loads(response.read(262144))["status"]
         if (status["taskId"] != task_id
                 or status["taskQueueId"] != f"{identity['provisioner']}/{identity['worker_type']}"):
-            return {}
+            return None
         runs = status["runs"]
         if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
-            return {}
+            return None
+        worker = identity["worker_group"], identity["worker_id"]
         if any(run.get("state") in ("running", "pending")
-               and (run.get("workerGroup"), run.get("workerId")) == (identity["worker_group"], identity["worker_id"])
+               and (run.get("workerGroup"), run.get("workerId")) == worker
                for run in runs):
-            return {}
+            return None
         matches = [run for run in runs if type(run.get("runId")) is int and run["runId"] == run_id]
         if len(matches) != 1:
-            return {}
+            return None
         run, = matches
-        if (run["state"] != "exception" or run["reasonResolved"] != "claim-expired"
-                or (run["workerGroup"], run["workerId"]) != (identity["worker_group"], identity["worker_id"])):
+        if (run["workerGroup"], run["workerId"]) == worker:
+            return run, runs
+        return None
+    except (OSError, HTTPException, KeyError, TypeError, ValueError):
+        return None
+
+
+def missing_worker_recovery_problem(tc: dict, identity: dict, lookup_started: datetime.datetime,
+                                    min_inactivity_seconds: int) -> str | None:
+    retained = tc.get("record")
+    if (tc.get("record_status") != "stored_success" or not isinstance(retained, dict)
+            or tc.get("identity") != identity):
+        return "no retained Taskcluster observation for the missing worker identity"
+    try:
+        active = _evidence_timestamp(tc.get("last_date_active"))
+        observed = _evidence_timestamp(tc.get("observation_ts"))
+        if not active <= observed <= lookup_started:
+            return "invalid retained Taskcluster observation timing"
+    except (ValueError, TypeError, OverflowError):
+        return "invalid retained Taskcluster observation timing"
+    if (lookup_started - active).total_seconds() <= min_inactivity_seconds:
+        return "last recorded Taskcluster activity is too recent for missing-worker recovery"
+    history = queue_run_history(retained.get("task_id"), retained.get("task_run_id"), identity)
+    if history is not None:
+        run, _ = history
+        try:
+            if (run.get("state") in ("completed", "failed", "exception")
+                    and _evidence_timestamp(run.get("started"))
+                    <= _evidence_timestamp(run.get("resolved")) <= lookup_started):
+                return None
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return "Queue could not confirm the missing worker's last known run finished"
+
+
+def confirm_task_stall_attempt(stall: dict, tc: dict) -> dict:
+    """Verify the original Queue attempt, since an overall task status can describe a retry."""
+    task_id, run_id = stall["task_id"], tc.get("task_run_id")
+    identity = tc.get("identity")
+    if task_id != tc.get("task_id") or not isinstance(identity, dict) or tc.get("task_state") != "exception":
+        return {}
+    history = queue_run_history(task_id, run_id, identity)
+    if history is None:
+        return {}
+    run, runs = history
+    try:
+        if run["state"] != "exception" or run["reasonResolved"] != "claim-expired":
             return {}
         resolving = datetime.datetime.fromtimestamp(stall["resolved_at_us"] / 1_000_000, datetime.UTC)
         reclaimed = datetime.datetime.fromtimestamp(stall["reclaimed_at_us"] / 1_000_000, datetime.UTC)
@@ -2789,13 +2847,16 @@ def main() -> None:
         eligible = eligible_auto_hosts(
             hosts, freshness_seconds=stale_threshold,
             max_identity_age_hours=args.max_identity_age_hours,
-            decisions=decisions,
+            check_1=True, decisions=decisions,
         )
         eligible_set = set(eligible)
         for host in hosts:
+            decision = decisions.get(host, {})
             if host not in eligible_set:
                 log_intervention("Check 1", host, "Recovery", "deferred",
-                                 decisions.get(host, {}).get("reason", "Taskcluster eligibility could not be verified"))
+                                 decision.get("reason", "Taskcluster eligibility could not be verified"))
+            elif decision.get("taskcluster", {}).get("latest_lookup_status") == "worker_missing":
+                info(f"[{short_label(host)}] {decision['reason']}")
         return unreachable_recovery_hosts(eligible)
 
     def diagnose_only() -> None:

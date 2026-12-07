@@ -22,6 +22,8 @@ The loop is:
    polls fleetroll on a configurable interval (default 15 min) and fetches
    the current candidates using `fleetroll host monitor` with `--once --json`
    and `--filter-file configs/filters/moonshots-hung.yaml` (worker evidence schema v3).
+   A Fleetroll note excludes a host from automatic recovery. Medic reapplies
+   the unnoted filter on the evidence refresh and on the pre-reset recheck.
 
 2. **Gate** — Before acting, Medic checks Fleetroll's versioned JSON freshness
    report and requires both host observations and Taskcluster observations to
@@ -48,9 +50,12 @@ The loop is:
    The lookup must have started during this check, remain younger than the
    configured freshness requirement (and under one hour), and link to the retained
    successful observation. Activity must be known and more than four hours old
-   at query start, with no running or pending task. Active override workers,
-   missing workers, failed lookups, unverified override changes, and malformed
-   evidence are skipped with a reason; none prove inactivity.
+   at query start, with no running or pending task. For a fresh `worker_missing`
+   result tied to that same historical identity, Medic uses the retained activity
+   time and checks the last known task run directly in Queue. The run must have
+   finished on that exact worker, and Queue must show no active retry on it.
+   Failed lookups, unverified task status, unverified override changes, and
+   malformed evidence defer recovery.
 
    Check 1 also requires the connection to the SSH port to time out. A response,
    including a connection refusal, or another connection error skips the host.
