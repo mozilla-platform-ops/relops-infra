@@ -750,9 +750,10 @@ def test_invalid_diagnosis_modes_exit_before_work(monkeypatch, args):
     assert exc.value.code == 1
 
 
-def test_fleet_freshness_blocks_diagnosis(monkeypatch):
+def test_fleet_freshness_blocks_diagnosis(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["medic", "--auto", "--diagnose-workers", "--no-voice"])
     monkeypatch.setattr(mm, "check_fleetroll_data_freshness", lambda *a: False)
+    monkeypatch.setattr(mm, "RESULTS_BASE", tmp_path)
     monkeypatch.setattr(mm, "diagnose_reachable_workers", lambda **kw: pytest.fail("stale fleet diagnosed"))
     with pytest.raises(SystemExit) as exc:
         mm.main()
@@ -763,6 +764,9 @@ def test_fleet_freshness_blocks_diagnosis(monkeypatch):
 def test_fleet_freshness_blocks_check_2(monkeypatch, capsys, tmp_path, confirm):
     monkeypatch.setattr(sys, "argv", ["medic", "--auto", "--once", "--no-voice", *confirm])
     monkeypatch.setattr(mm, "FLEETROLL_DIR", tmp_path)
+    monkeypatch.setattr(mm, "RESULTS_BASE", tmp_path / "results")
+    monkeypatch.setattr(mm, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(mm, "update_overview_html", lambda *a: None)
     monkeypatch.setattr(mm, "announce_overview_report", lambda: None)
     monkeypatch.setattr(mm, "check_fleetroll_data_freshness", lambda *a: False)
     monkeypatch.setattr(mm, "show_unnoted_unhealthy_moonshots", lambda: pytest.fail("stale health queried"))

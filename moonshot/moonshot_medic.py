@@ -604,12 +604,13 @@ def recover_ilo_batch(hosts: list[str], state: dict,
 def reset_batch(batch: list[str], state: dict, *,
                 authorize_reset: Callable[[list[str]], list[str]] | None = None,
                 ) -> tuple[list[str], list[str]]:
-    """Repair skew before rebooting; retain repaired hosts for diagnostics."""
-    _tui_phase("Checking clocks", " ".join(short_label(host) for host in batch))
-    repaired = {host for host in batch if remediate_clock_skew(worker_fqdn(host), state) is True}
+    """Reset unreachable auto candidates or try clock repair first for named hosts."""
+    repaired = set()
+    if authorize_reset is None:
+        _tui_phase("Checking clocks", " ".join(short_label(host) for host in batch))
+        repaired = {host for host in batch if remediate_clock_skew(worker_fqdn(host), state) is True}
     reset_hosts = [host for host in batch if host not in repaired]
     if authorize_reset and reset_hosts:
-        # Clock repair may take minutes. Refresh TC evidence after that work.
         _tui_phase("Rechecking Taskcluster before reset", " ".join(short_label(host) for host in reset_hosts))
         reset_hosts = authorize_reset(reset_hosts)
     online, failed = recover_ilo_batch(reset_hosts, state, authorize_reset) if reset_hosts else (set(), [])
@@ -2902,7 +2903,7 @@ def main() -> None:
             if args.no_reset:
                 action = "Would check clocks, repair skew if needed, and collect diagnostics."
             else:
-                action = "Would repair clock skew or reset via iLO, then collect diagnostics."
+                action = "Would reset via iLO, then check clocks and collect diagnostics once SSH returns."
         show_auto_checks(result, hosts=preview_hosts[:n], action=action)
         if not _interrupt_count:
             show_worker_diagnoses(tuple(preview_hosts))

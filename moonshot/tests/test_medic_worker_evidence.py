@@ -585,7 +585,7 @@ def test_auto_main_gates_actions_with_override_evidence(
             assert "Action: Would check clocks, repair skew if needed, and collect diagnostics." in output
             assert "reset via iLO" not in output
         else:
-            assert "Action: Would repair clock skew or reset via iLO, then collect diagnostics." in output
+            assert "Action: Would reset via iLO, then check clocks and collect diagnostics once SSH returns." in output
     else:
         assert "Action:" not in output
     if not preview:
@@ -614,19 +614,24 @@ def test_auto_main_gates_actions_with_override_evidence(
     assert fleetroll[-1][-2:] == ("--filter", mm.UNHEALTHY_MOONSHOTS_FILTER)
 
 
-def test_clock_repair_delay_cannot_authorize_an_active_worker(evidence, fleetroll, monkeypatch):
-    def repair(host, state):
-        # During clock triage the worker starts processing tasks in its override pool.
+@pytest.mark.parametrize("active", [True, False])
+def test_auto_reset_rechecks_eligibility_without_ssh_clock_probe(evidence, fleetroll, monkeypatch, active):
+    if active:
         evidence["taskcluster"]["last_date_active"] = stamp(seconds=10)
-        return None
+    monkeypatch.setattr(mm, "remediate_clock_skew", lambda *a: pytest.fail("unexpected clock probe"))
+    resets = []
 
-    monkeypatch.setattr(mm, "remediate_clock_skew", repair)
-    monkeypatch.setattr(mm, "recover_ilo_batch", lambda *a: pytest.fail("unexpected iLO recovery"))
+    def recover(hosts, state, authorize_reset):
+        resets.extend(hosts)
+        return set(hosts), []
+
+    monkeypatch.setattr(mm, "recover_ilo_batch", recover)
     state = {"hosts": {}}
     assert mm.reset_batch(
         [HOST], state, authorize_reset=lambda hosts: mm.eligible_auto_hosts(
             hosts, freshness_seconds=900, max_identity_age_hours=168,
         ),
-    ) == ([], [])
+    ) == (([] if active else [HOST]), [])
+    assert resets == ([] if active else [HOST])
     assert state == {"hosts": {}}
 

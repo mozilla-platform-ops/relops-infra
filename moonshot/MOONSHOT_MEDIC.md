@@ -59,12 +59,12 @@ The loop is:
 
    Check 1 also requires the connection to the SSH port to time out. A response,
    including a connection refusal, or another connection error skips the host.
-   Medic rechecks eligibility after clock triage, immediately before iLO reset.
+   Medic rechecks eligibility immediately before iLO reset.
    Preview mode uses the same evidence rules and refreshes TC observations
    without changing hosts. Named-host runs retain their explicit operator selection.
 
-3. **Repair clock or reset** — Before resetting a selected bad host, Medic checks
-   its OS and UTC clock over authenticated SSH. Only confirmed Ubuntu 18.04 hosts
+3. **Reset and check the clock** — For a named-host run, Medic checks the host's
+   OS and UTC clock over authenticated SSH before trying iLO. Only confirmed Ubuntu 18.04 hosts
    with clock skew greater than 5 minutes are remediated using
    `install_clock_fix.py`. The tool installs/enables the boot-time NTP sync service
    and syncs immediately, including when the service already exists. Medic verifies
@@ -72,7 +72,7 @@ The loop is:
    diagnostics. Other OS versions and unknown OS responses never invoke the clock
    fix. Probe or repair failures fall back to normal reset triage.
 
-   Each remaining bad host is cold-reset via iLO (`reset_moonshot.py`). Medic
+   Automatic Check 1 proceeds directly to iLO for SSH-unreachable hosts. Medic
    then waits for SSH port 22 to come back up to confirm the cartridge actually
    recovered. Hosts that don't come back are flagged as reset failures.
    The clock check also runs before collection, including after reboot and with
