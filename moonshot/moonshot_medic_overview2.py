@@ -45,7 +45,15 @@ OUTCOMES = {
 VERIFIED_ACTIONS = {"iLO reset": "SSH restored", "Clock repair": "Clock repair verified"}
 CHECK_2_ACTIONS = {"SSH reboot", "GDM restart"}
 REMEDIATION_ACTIONS = {"iLO reset", "Clock repair", *CHECK_2_ACTIONS}
-SCAN_CHECKS = {"confirmed auto": "Check 1", "manual recovery": "Manual"}
+SCAN_CHECKS = {"confirmed auto": medic.UNREACHABLE_HOST_RECOVERY, "manual recovery": "Manual"}
+CHECK_LABELS = {
+    "Check 1": medic.UNREACHABLE_HOST_RECOVERY,
+    "Check 2": medic.WORKER_HEALTH_AND_DIAGNOSIS,
+    medic.UNREACHABLE_HOST_RECOVERY: medic.UNREACHABLE_HOST_RECOVERY,
+    medic.WORKER_HEALTH_AND_DIAGNOSIS: medic.WORKER_HEALTH_AND_DIAGNOSIS,
+    "Manual": "Manual",
+}
+HEALTH_LOG_PREFIXES = (f"{medic.WORKER_HEALTH_AND_DIAGNOSIS}: ", "Check 2 — Fleetroll health: ")
 
 
 @dataclass(frozen=True)
@@ -138,7 +146,9 @@ def recorded_event(root: Path, item: dict) -> Event | None:
         reason = f"Initial skew {item['skew_seconds']}s"
         if item.get("verified_skew_seconds") is not None:
             reason += f" · verified skew {item['verified_skew_seconds']}s"
-    check = "Check 2" if action in CHECK_2_ACTIONS else item.get("check", "")
+    saved_check = item.get("check", "")
+    check = (medic.WORKER_HEALTH_AND_DIAGNOSIS if action in CHECK_2_ACTIONS
+             else CHECK_LABELS.get(saved_check, saved_check))
     return Event(time, action, label, tone, reason, evidence_link(root, item.get("report")),
                  check=check, trigger=trigger)
 
@@ -179,7 +189,7 @@ def scan_log_records(root: Path, log: Path, resolve_host: dict) -> tuple[list[Sc
             if pending.start and pending.end >= pending.start:
                 scans.append(pending)
             pending = None
-        elif pending and (marker := "Check 2 — Fleetroll health: ") in line:
+        elif pending and (marker := next((prefix for prefix in HEALTH_LOG_PREFIXES if prefix in line), "")):
             pending.health = line.partition(marker)[2]
         elif line.startswith("{"):
             try:
@@ -194,7 +204,7 @@ def scan_log_records(root: Path, log: Path, resolve_host: dict) -> tuple[list[Sc
                 events.append((fqdn, event))
         else:
             fields = line.split(" | ", 5)
-            if len(fields) != 6 or fields[1] not in ("Check 1", "Check 2", "Manual"):
+            if len(fields) != 6 or fields[1] not in CHECK_LABELS:
                 continue
             stamp, check, short, action, outcome, detail = fields
             time = utc_time(stamp)
@@ -203,7 +213,7 @@ def scan_log_records(root: Path, log: Path, resolve_host: dict) -> tuple[list[Sc
                 action = {"Clock fix": "Clock repair"}.get(action, action)
                 label, tone = action_outcome(action, outcome)
                 links = evidence_link(root, path) or evidence_link(root, log)
-                events.append((fqdn, Event(time, action, label, tone, reason, links, check=check)))
+                events.append((fqdn, Event(time, action, label, tone, reason, links, check=CHECK_LABELS[check])))
     return scans, pending, events
 
 
@@ -220,7 +230,7 @@ def diagnosis_events(root: Path, report: Path, data: dict, time: str, scan: Scan
         reason = diagnosis.get("reason") or entry.get("reason", "")
         label = DIAGNOSIS_NAMES.get(state, state.replace("_", " ").capitalize())
         tone = "neutral" if state in ("live", "not_zombie") else "attention"
-        check = "Check 2" if scan and scan.mode in ("confirmed auto", "recovery preview") else ""
+        check = medic.WORKER_HEALTH_AND_DIAGNOSIS if scan and scan.mode in ("confirmed auto", "recovery preview") else ""
         event = Event(time, "Worker diagnosis", label, tone, reason, links, check=check)
         history[fqdn].append(event)
         finding = asdict(event)
@@ -228,7 +238,7 @@ def diagnosis_events(root: Path, report: Path, data: dict, time: str, scan: Scan
             action = "GDM restart" if state == "gdm_autologin_stall" else "SSH reboot"
             outcome, outcome_tone = action_outcome(action, recovery["outcome"])
             fallback = Event(scan.end if scan else time, action, outcome, outcome_tone, recovery["reason"], links,
-                             check="Check 2", trigger=label,
+                             check=medic.WORKER_HEALTH_AND_DIAGNOSIS, trigger=label,
                              time_note="Recorded by scan end" if scan else "Diagnosis time · action time unrecorded")
             match = next((existing for existing in sorted(history[fqdn], key=lambda item: item.time)
                           if existing.action == action and existing.outcome == outcome
@@ -265,7 +275,7 @@ def recovery_category(event: Event) -> str:
     if event.outcome != "Deferred":
         if event.action == "iLO reset":
             return "ilo"
-        if event.check == "Check 2" and event.action in CHECK_2_ACTIONS:
+        if event.check == medic.WORKER_HEALTH_AND_DIAGNOSIS and event.action in CHECK_2_ACTIONS:
             return "remediation"
     return ""
 

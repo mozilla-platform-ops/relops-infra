@@ -59,7 +59,7 @@ def test_confirmed_auto_scan_refreshes_both_reports_without_check_1_hosts(monkey
     monkeypatch.setattr(medic, "fleetroll_worker_snapshot", lambda *_, **__: [])
     monkeypatch.setattr(medic, "check_fleet_reset_circuit_breaker", lambda *_: (True, [], ""))
     monkeypatch.setattr(medic, "show_unnoted_unhealthy_moonshots",
-                        lambda: medic.info("Check 2 — Fleetroll health: 0 hosts matched"))
+                        lambda: medic.info("Worker health & diagnosis: 0 hosts matched"))
     monkeypatch.setattr(medic, "report_worker_diagnoses", lambda *_: True)
 
     with pytest.raises(SystemExit) as exc:
@@ -133,16 +133,20 @@ def test_report_combines_saved_actions_with_completed_scan_findings(tmp_path):
     ]
 
 
-def test_report_distinguishes_ilo_resets_and_check_2_remediation(tmp_path):
+@pytest.mark.parametrize("recovery_label,worker_label", [
+    ("Check 1", "Check 2"),
+    ("Unreachable host recovery", "Worker health & diagnosis"),
+])
+def test_report_distinguishes_ilo_resets_and_worker_remediation(tmp_path, recovery_label, worker_label):
     day = tmp_path / "20261118"
     day.mkdir()
     (day / "run.log").write_text(
         f'{{"event": "medic_action", "host": "{HOST}", "action": "reset", '
         '"timestamp": "2026-11-18T09:00:00Z", "success": false}\n'
         "Scan started at 2026-11-18T12:00:00Z | confirmed auto\n"
-        "2026-11-18T12:01:02Z | Check 1 | ms126 | iLO reset | verified | SSH responded\n"
-        "2026-11-18T12:04:00Z | Check 2 | ms126 | SSH reboot | recovered | workerReady observed\n"
-        "2026-11-18T12:05:00Z | Check 2 | ms126 | GDM restart | deferred | worker became busy\n"
+        f"2026-11-18T12:01:02Z | {recovery_label} | ms126 | iLO reset | verified | SSH responded\n"
+        f"2026-11-18T12:04:00Z | {worker_label} | ms126 | SSH reboot | recovered | workerReady observed\n"
+        f"2026-11-18T12:05:00Z | {worker_label} | ms126 | GDM restart | deferred | worker became busy\n"
         "Scan ended at 2026-11-18T12:10:00Z\n"
         "Scan started at 2026-11-18T13:00:00Z | manual recovery\n"
         "Scan ended at 2026-11-18T13:10:00Z\n"
@@ -168,10 +172,10 @@ def test_report_distinguishes_ilo_resets_and_check_2_remediation(tmp_path):
     host, other = report["hosts"]
     assert (host["resets30"], host["remediations30"]) == (4, 1)
     assert [event["check"] for event in host["events"] if event["action"] == "iLO reset"] == [
-        "Manual", "Check 1", "", "",
+        "Manual", "Unreachable host recovery", "", "",
     ]
     last_remediation = host["lastRemediation"]
-    assert last_remediation["check"] == "Check 2"
+    assert last_remediation["check"] == "Worker health & diagnosis"
     assert last_remediation["action"] == "SSH reboot"
     assert last_remediation["trigger"] == "Worker OOM"
     assert last_remediation["time"] == "2026-11-18T12:04:00.123456+00:00"

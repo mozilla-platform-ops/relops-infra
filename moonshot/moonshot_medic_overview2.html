@@ -80,7 +80,7 @@
         <p class="secondary">UTC days · Select a day to see its hosts</p>
       </header>
       <div class="legend secondary" aria-label="Chart legend">
-        <span class="legend-ilo">iLO resets</span><span class="legend-remediation">Check 2 remediations</span>
+        <span class="legend-ilo">iLO resets</span><span class="legend-remediation">Worker remediations</span>
         <p>Counts include failed and unverified attempts. Deferred actions appear in host history.</p>
       </div>
       <div class="chart-scroll"><div id="chart" class="chart" role="group" aria-label="Reset and remediation attempts by UTC day"></div></div>
@@ -94,7 +94,7 @@
       <div class="attention-grid">
         <div><h3>Hosts in backoff</h3><div id="backoff"></div></div>
         <div>
-          <h3>Check 2 · Latest completed automatic scan</h3>
+          <h3>Worker health &amp; diagnosis · Latest completed automatic scan</h3>
           <p id="scan" class="secondary"></p>
           <div id="findings"></div>
         </div>
@@ -111,9 +111,9 @@
             <option value="all">All hosts</option>
             <option value="backoff">In backoff</option>
             <option value="failure">Remediation failed in last 7 days</option>
-            <option value="diagnosed">Latest Check 2 findings</option>
+            <option value="diagnosed">Latest worker findings</option>
             <option value="repeated">2+ iLO resets in last 30 days</option>
-            <option value="remediated">Check 2 remediation in last 30 days</option>
+            <option value="remediated">Worker remediation in last 30 days</option>
           </select>
           <button class="control" id="priority" type="button">Sort by priority</button>
         </div>
@@ -124,7 +124,7 @@
             <th scope="col"><button type="button" data-sort="label">Host</button></th>
             <th scope="col"><button type="button" data-sort="time">Last remediation</button></th>
             <th scope="col"><button type="button" data-sort="resets30">iLO resets · 30d</button></th>
-            <th scope="col"><button type="button" data-sort="remediations30">Check 2 remediations · 30d</button></th>
+            <th scope="col"><button type="button" data-sort="remediations30">Worker remediations · 30d</button></th>
             <th scope="col"><button type="button" data-sort="failureStreak">Reset failure streak</button></th>
           </tr></thead>
           <tbody></tbody>
@@ -290,7 +290,7 @@
         ["Hosts in backoff", report.stats.backoff, "backoff"],
         ["Hosts with remediation failures · 7d", report.stats.recentFailures, "failure"],
         ["iLO resets · 7d", report.stats.resets7, null, report.stats.resets24],
-        ["Check 2 remediations · 7d", report.stats.remediations7, null, report.stats.remediations24],
+        ["Worker remediations · 7d", report.stats.remediations7, null, report.stats.remediations24],
       ]) {
         const metric = node(filter ? "button" : "div", undefined, "metric");
         if (filter) {
@@ -502,7 +502,7 @@
     function dayLabel(day) {
       const totals = dayTotals(day);
       return day.date + " UTC · " + totals.ilo + " iLO " + (totals.ilo === 1 ? "reset" : "resets") +
-        " · " + totals.remediation + " Check 2 " + (totals.remediation === 1 ? "remediation" : "remediations");
+        " · " + totals.remediation + " worker " + (totals.remediation === 1 ? "remediation" : "remediations");
     }
 
     function selectDay(day) {

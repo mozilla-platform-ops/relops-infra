@@ -81,6 +81,8 @@ FLEETROLL_FRESHNESS_REQUIRED_SOURCES = {"host", "tc"}
 MOONSHOT_HOST_RE = re.compile(r'^t-linux64-ms-\d+\.test\.releng\.mdc[12]\.mozilla\.com$', re.IGNORECASE)
 MOONSHOT_OBSERVED_FILTER = "host~t-linux64-ms os=L sort:host:asc"
 RECOVERY_FILTER_FILE = "configs/filters/moonshots-hung.yaml"
+UNREACHABLE_HOST_RECOVERY = "Unreachable host recovery"
+WORKER_HEALTH_AND_DIAGNOSIS = "Worker health & diagnosis"
 CHECK_2_INACTIVITY_HOURS = 1
 CHECK_2_INACTIVITY_SECONDS = CHECK_2_INACTIVITY_HOURS * 3600
 UNHEALTHY_MOONSHOTS_FILTER = f"host~t-linux64-ms healthy=n tc_act>{CHECK_2_INACTIVITY_HOURS}h note= sort:host:asc"
@@ -124,7 +126,7 @@ def _rescan_signal_handler(sig, frame):
 
 _use_color = sys.stdout.isatty()
 _log_fh = None
-_log_recovery_label = "Check 1"
+_log_recovery_label = UNREACHABLE_HOST_RECOVERY
 _tui_status_path: Path | None = None
 _tui_status: dict = {}
 
@@ -191,14 +193,14 @@ def _tui_activity(message: str, *, host: str = "", tone: str = "") -> None:
 def _tui_host_outcome(check: str, host: str, state: str, reason: str) -> None:
     if _tui_status_path is None:
         return
-    key = "recovery_outcomes" if check == "Check 1" else "diagnosis_outcomes"
+    key = "recovery_outcomes" if check == UNREACHABLE_HOST_RECOVERY else "diagnosis_outcomes"
     outcomes = _tui_status.get(key, {})
     _publish_tui(**{key: {**outcomes, short_label(host): {"state": state, "reason": reason}}})
 
 
 def _tui_check_2_progress(host: str, phase: str) -> None:
     _tui_phase(phase, short_label(host))
-    _tui_host_outcome("Check 2", host, "in_progress", phase)
+    _tui_host_outcome(WORKER_HEALTH_AND_DIAGNOSIS, host, "in_progress", phase)
 
 
 def _c(code: str, text: str) -> str:
@@ -216,7 +218,7 @@ def _append_run_log(line: str) -> None:
 
 
 @contextmanager
-def scan_log(mode: str, *, recovery_label: str = "Check 1"):
+def scan_log(mode: str, *, recovery_label: str = UNREACHABLE_HOST_RECOVERY):
     global _log_fh, _log_recovery_label
     started = datetime.datetime.now(datetime.UTC)
     run_dir = RESULTS_BASE / started.strftime("%Y%m%d")
@@ -246,7 +248,7 @@ def log_intervention(check: str, host: str, action: str, outcome: str, reason: s
                 "verified": "success", "saved": "success", "recovered": "success",
                 "rebooted": "success"}.get(outcome, "")
         _tui_activity(f"{action} {outcome} · {reason}", host=short_label(host), tone=tone)
-        if check == "Check 1":
+        if check == UNREACHABLE_HOST_RECOVERY:
             if action == "iLO reset" and outcome == "verified":
                 _tui_host_outcome(check, host, "ssh_restored", reason)
             elif action == "Clock fix" and outcome == "verified":
@@ -390,7 +392,7 @@ def check_fleet_reset_circuit_breaker(
 # --- SSH probe ---
 
 def unreachable_recovery_hosts(hosts: list[str]) -> list[str]:
-    """Keep Check 1 on hosts that do not answer on the SSH port."""
+    """Keep only hosts whose SSH connection times out."""
     unreachable = []
     for host in hosts:
         try:
@@ -404,10 +406,10 @@ def unreachable_recovery_hosts(hosts: list[str]) -> list[str]:
             pass
         except OSError as exc:
             warn(f"Skipping {short_label(host)}: could not verify network reachability ({exc})")
-            log_intervention("Check 1", host, "Recovery", "deferred", "could not verify network reachability")
+            log_intervention(UNREACHABLE_HOST_RECOVERY, host, "Recovery", "deferred", "could not verify network reachability")
             continue
-        info(f"Skipping {short_label(host)} in Check 1: host responded on the network")
-        log_intervention("Check 1", host, "Recovery", "deferred", "host responded on the network")
+        info(f"Skipping {short_label(host)} for recovery: host responded on the network")
+        log_intervention(UNREACHABLE_HOST_RECOVERY, host, "Recovery", "deferred", "host responded on the network")
     return unreachable
 
 
@@ -679,7 +681,7 @@ def record_reset_success(state: dict, fqdn: str) -> None:
     h.setdefault("reset_timestamps", []).append(now_iso)
     record_action(state, fqdn, "reset", True)
     reason = "SSH responded after reset"
-    if _log_recovery_label == "Check 1":
+    if _log_recovery_label == UNREACHABLE_HOST_RECOVERY:
         reason = "Host unreachable with stale Taskcluster activity. " + reason
     log_intervention(_log_recovery_label, fqdn, "iLO reset", "verified", reason, STATE_FILE)
 
@@ -690,7 +692,7 @@ def record_reset_failure(state: dict, fqdn: str, reason: str = "SSH did not retu
     h["last_failure"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     h["total_failures"] = h.get("total_failures", 0) + 1
     record_action(state, fqdn, "reset", False, reason=reason)
-    if _log_recovery_label == "Check 1":
+    if _log_recovery_label == UNREACHABLE_HOST_RECOVERY:
         reason = "Host unreachable with stale Taskcluster activity. " + reason
     log_intervention(_log_recovery_label, fqdn, "iLO reset", "failed", reason, STATE_FILE)
     if h["consecutive_reset_failures"] >= SKIP_THRESHOLD_CONSECUTIVE:
@@ -1351,13 +1353,13 @@ def show_unnoted_unhealthy_moonshots() -> None:
         if any(canonical_moonshot_fqdn(host) != host for host in hosts):
             raise ValueError("Fleetroll returned an invalid Moonshot hostname")
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        title = f"Check 2 — Fleetroll health: Unavailable ({exc})"
+        title = f"{WORKER_HEALTH_AND_DIAGNOSIS}: Unavailable ({exc})"
         warn(title)
         _emit(f"  {filter_line}")
         _tui_result("fleet_health", summary="Unavailable", alert=True, query=filter_query)
         return
 
-    title = (f"Check 2 — Fleetroll health: {len(hosts)} unnoted Moonshots with HEALTHY=N "
+    title = (f"{WORKER_HEALTH_AND_DIAGNOSIS}: {len(hosts)} unnoted Moonshots with HEALTHY=N "
              "and Taskcluster activity older than 1h")
     info(title)
     _emit(f"  {filter_line}")
@@ -1392,7 +1394,7 @@ def show_host_labels(hosts: list[str]) -> None:
 
 def show_auto_checks(result: str, *, hosts: list[str] | None = None, action: str = "",
                      fleetroll_fresh: bool = True) -> None:
-    title = f"Check 1 — Automated recovery: {result}"
+    title = f"{UNREACHABLE_HOST_RECOVERY}: {result}"
     filter_query = recovery_candidate_filter()
     filter_line = f"Fleetroll candidate filter: {filter_query}"
     info(title)
@@ -1408,7 +1410,7 @@ def show_auto_checks(result: str, *, hosts: list[str] | None = None, action: str
     if fleetroll_fresh:
         show_unnoted_unhealthy_moonshots()
     else:
-        title = "Check 2 — Fleetroll health: Skipped — Fleetroll freshness check failed"
+        title = f"{WORKER_HEALTH_AND_DIAGNOSIS}: Skipped — Fleetroll freshness check failed"
         info(title)
         _tui_result("fleet_health", summary="Skipped · Fleetroll freshness check failed", alert=True)
 
@@ -2265,7 +2267,7 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
             if args.confirm:
                 log_check_2_intervention(entry, "deferred", reason, report_path)
             else:
-                _tui_host_outcome("Check 2", entry["host"], "deferred", reason)
+                _tui_host_outcome(WORKER_HEALTH_AND_DIAGNOSIS, entry["host"], "deferred", reason)
         return True
     if not candidates:
         return True
@@ -2274,7 +2276,7 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
         [*check_1_hosts, *hosts], args.max_fleet_reset_pct,
     )
     if not circuit_ok:
-        warn(f"Check 2 recovery skipped: {summary}")
+        warn(f"Worker recovery skipped: {summary}")
         if args.confirm:
             for entry in candidates:
                 log_check_2_intervention(entry, "deferred", "fleet reset circuit breaker tripped", report_path)
@@ -2291,8 +2293,8 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
             matching = [entry["host"] for entry in candidates if entry["diagnosis"]["worker_state"] == worker_state]
             if matching:
                 for host in matching:
-                    _tui_host_outcome("Check 2", host, "preview", action)
-                info(f"Check 2 recovery preview: {action}", dashboard=False)
+                    _tui_host_outcome(WORKER_HEALTH_AND_DIAGNOSIS, host, "preview", action)
+                info(f"Worker recovery preview: {action}", dashboard=False)
                 _tui_activity(f"Recovery preview · {' '.join(short_label(host) for host in matching)} · {action}")
                 show_host_labels(matching)
         return True
@@ -2327,21 +2329,21 @@ def report_worker_diagnoses(args: argparse.Namespace, freshness_seconds: int,
             else:
                 recovery = recover_reachable_zombie(host, args, freshness_seconds, state, run_dir)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            warn(f"Check 2 recovery error for {short_label(host)}: {type(exc).__name__}")
+            warn(f"Worker recovery error for {short_label(host)}: {type(exc).__name__}")
             recovery = {"outcome": "failed", "reason": "could not complete recovery workflow"}
         entry["recovery"] = recovery
         report_path.write_text(json.dumps(report, indent=2) + "\n")
         log_check_2_intervention(entry, recovery["outcome"], recovery["reason"], report_path)
         result = f"{short_label(host)}: {recovery['outcome']} — {recovery['reason']}"
-        info(f"Check 2 recovery {result}", dashboard=False)
+        info(f"Worker recovery {result}", dashboard=False)
     return all(entry.get("recovery", {}).get("outcome") not in ("failed", "unverified") for entry in candidates)
 
 
 def log_check_2_intervention(entry: dict, outcome: str, reason: str, report_path: Path) -> None:
     diagnosis = entry["diagnosis"]
     action = "GDM restart" if diagnosis["worker_state"] == "gdm_autologin_stall" else "SSH reboot"
-    _tui_host_outcome("Check 2", entry["host"], outcome, reason)
-    log_intervention("Check 2", entry["host"], action, outcome,
+    _tui_host_outcome(WORKER_HEALTH_AND_DIAGNOSIS, entry["host"], outcome, reason)
+    log_intervention(WORKER_HEALTH_AND_DIAGNOSIS, entry["host"], action, outcome,
                      f"{diagnosis['reason']}. {reason}", report_path)
 
 
@@ -2456,7 +2458,7 @@ def recover_reachable_zombie(host: str, args: argparse.Namespace, freshness_seco
         return {**evidence, "outcome": "deferred", "reason": "Fleetroll freshness check failed before reboot"}
     snapshot = fleetroll_worker_snapshot(host, filter_query=UNHEALTHY_MOONSHOTS_FILTER)
     if host not in snapshot:
-        return {**evidence, "outcome": "deferred", "reason": "host no longer matches the Check 2 filter"}
+        return {**evidence, "outcome": "deferred", "reason": "host no longer matches the worker health filter"}
     audit_problem = worker_audit_problem(host, snapshot[host], now=datetime.datetime.now(datetime.UTC),
                                          freshness_seconds=freshness_seconds)
     if audit_problem:
@@ -2628,7 +2630,7 @@ def recover_gdm_autologin(entry: dict, args: argparse.Namespace, freshness_secon
     _tui_check_2_progress(host, "Rechecking Fleetroll before GDM restart")
     if not check_fleetroll_data_freshness(freshness_seconds, args.freshness_min_pct):
         return {"outcome": "deferred", "reason": "Fleetroll freshness check failed before GDM restart"}
-    # Recheck Check 2 selection, including the absence of an operator note.
+    # Recheck worker health selection, including the absence of an operator note.
     query = entry["candidate_filter"]
     snapshot = fleetroll_worker_snapshot(host, filter_query=query)
     problem = worker_audit_problem(host, snapshot.get(host), now=datetime.datetime.now(datetime.UTC),
@@ -2720,7 +2722,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--diagnosis-limit", type=int, default=10,
                         help="Maximum candidates queried for worker diagnosis (default: 10).")
     parser.add_argument("--startup-grace-minutes", type=int, default=15,
-                        help="Minimum uptime for Check 2 recovery and for classifying an absent worker (default: 15).")
+                        help="Minimum uptime for reachable-worker recovery and for classifying an absent worker (default: 15).")
     parser.add_argument("-n", "--no-reset", action="store_true",
                         help="Skip iLO reset, SSH reboot, and GDM restart.")
     parser.add_argument("--freshness-requirement", type=int, default=None, metavar="MINUTES",
@@ -2854,7 +2856,7 @@ def main() -> None:
         for host in hosts:
             decision = decisions.get(host, {})
             if host not in eligible_set:
-                log_intervention("Check 1", host, "Recovery", "deferred",
+                log_intervention(UNREACHABLE_HOST_RECOVERY, host, "Recovery", "deferred",
                                  decision.get("reason", "Taskcluster eligibility could not be verified"))
             elif decision.get("taskcluster", {}).get("latest_lookup_status") == "worker_missing":
                 info(f"[{short_label(host)}] {decision['reason']}")
@@ -3138,7 +3140,7 @@ def main() -> None:
     last_failed = False
     first_run = True
     mode = "confirmed auto" if args.auto else "manual recovery"
-    recovery_label = "Check 1" if args.auto else "Manual"
+    recovery_label = UNREACHABLE_HOST_RECOVERY if args.auto else "Manual"
     while True:
         with scan_log(mode, recovery_label=recovery_label) as run_dir:
             last_failed, stop = run_scan(first_run, run_dir)

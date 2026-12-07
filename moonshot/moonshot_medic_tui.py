@@ -170,7 +170,7 @@ def dashboard_lines(status: dict) -> list[Line]:
             lines.append(("", ""))
         lines.append((f"Scan details · started {started_at}", "accent"))
     if recovery:
-        lines.append(check_heading(recovery, "Check 1 · Automated recovery"))
+        lines.append(check_heading(recovery, "Unreachable host recovery"))
         if query := recovery["query"]:
             lines.append((f"    Filter  {query}", "muted"))
         if recovery["hosts"]:
@@ -178,7 +178,7 @@ def dashboard_lines(status: dict) -> list[Line]:
         if action := recovery["action"]:
             lines.append((f"    Preview  {action}", ""))
     if fleet_health:
-        lines.append(check_heading(fleet_health, "Check 2 · Fleetroll health"))
+        lines.append(check_heading(fleet_health, "Worker health & diagnosis"))
         if query := fleet_health["query"]:
             lines.append((f"    Filter  {query}", "muted"))
         if diagnosis.get("alert"):

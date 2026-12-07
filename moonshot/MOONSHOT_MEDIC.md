@@ -57,7 +57,7 @@ The loop is:
    Failed lookups, unverified task status, unverified override changes, and
    malformed evidence defer recovery.
 
-   Check 1 also requires the connection to the SSH port to time out. A response,
+   Unreachable host recovery also requires the connection to the SSH port to time out. A response,
    including a connection refusal, or another connection error skips the host.
    Medic rechecks eligibility immediately before iLO reset.
    Preview mode uses the same evidence rules and refreshes TC observations
@@ -72,7 +72,7 @@ The loop is:
    diagnostics. Other OS versions and unknown OS responses never invoke the clock
    fix. Probe or repair failures fall back to normal reset triage.
 
-   Automatic Check 1 proceeds directly to iLO for SSH-unreachable hosts. Medic
+   Unreachable host recovery proceeds directly to iLO. Medic
    then waits for SSH port 22 to come back up to confirm the cartridge actually
    recovered. Hosts that don't come back are flagged as reset failures.
    The clock check also runs before collection, including after reboot and with
@@ -173,7 +173,7 @@ terminal.
 
 The dashboard shows Medic's phase and recovery mode, followed by hosts that
 need attention, recovery outcomes, and scan details. Each check shows when it
-ran and the exact Fleetroll filter. Check 2 lists each host with its worker
+ran and the exact Fleetroll filter. Worker health & diagnosis lists each host with its worker
 diagnosis and any recovery outcome.
 Between scans, the header counts down to the next scan. Each entry in the
 Logs pane starts with the local date and time and occupies one row. Long
@@ -194,8 +194,8 @@ you press `q`. Recovery still requires `--confirm`.
 uv run moonshot_medic.py --auto --diagnose-workers --no-voice
 ```
 
-Normal `--auto` previews and confirmed loops show **Check 1** for unreachable
-hosts and **Check 2** for Fleetroll health and reachable-worker recovery. Each
+Normal `--auto` previews and confirmed loops show **Unreachable host recovery**
+and **Worker health & diagnosis**. Each
 check prints its result and Fleetroll filter. The worker diagnosis section
 includes diagnosed, confirmed zombie, and deferred counts with reasons.
 Confirmed loops scan after recovery work, even when there are no reset candidates.
@@ -207,19 +207,18 @@ its JSON events to an interactive terminal.
 Do not combine this flag with `--confirm` or named hosts. Worker diagnosis has
 no effect on automatic recovery eligibility.
 
-Normal `--auto` also shows **Check 2**, a read-only list of Moonshots with
-no Fleetroll note, a recorded `HEALTHY=N` value, and recorded Taskcluster
-activity older than one hour. Check 2 uses
-`host~t-linux64-ms healthy=n tc_act>1h note= sort:host:asc`
-and uses the same Fleetroll freshness gate as Check 1. When fleet host or
-Taskcluster observations fail that gate, Medic skips Check 2 for the cycle.
-In normal auto mode, worker diagnosis starts with that same filter. The
+The worker health list shows Moonshots with no Fleetroll note, a recorded
+`HEALTHY=N` value, and recorded Taskcluster activity older than one hour.
+Both the list and automatic worker diagnosis use the filter
+`host~t-linux64-ms healthy=n tc_act>1h note= sort:host:asc`.
+Both recovery paths use the same Fleetroll freshness gate. When fleet host
+or Taskcluster observations fail that gate, Medic skips the scan. The
 standalone `--diagnose-workers` scan starts with unnoted workers with `TC_ACT>4h`.
 
 Diagnosis candidates have no Fleetroll note. Medic requires configured inventory
 membership, a successful host audit within the freshness requirement, a trusted
 worker identity, and a new exact-identity TC lookup. The lookup checks for more
-than one hour of inactivity before Check 2 diagnosis and again before recovery.
+than one hour of inactivity before automatic worker diagnosis and again before recovery.
 Standalone `--diagnose-workers` requires more than four hours of inactivity on
 its fresh lookup. An explicit worker-missing result also qualifies for diagnosis,
 GDM recovery, and Xsession recovery. Running/pending tasks, unknown state for an
@@ -264,14 +263,14 @@ not establish task health. An absent process is `startup` below
 probe does not establish whether Puppet is still provisioning. Holds and
 incomplete process inspections take precedence.
 
-Check 2 can recover a confirmed zombie in `--auto --confirm` mode. Medic
+Medic can recover a confirmed zombie in `--auto --confirm` mode. It
 requires a live SSH inspection showing a zombie and no live generic-worker,
 with no operator hold and startup grace elapsed. It saves a hang report for the
-current boot, then verifies fleet freshness, the host's current Check 2 selection
+current boot, then verifies fleet freshness, the host's current worker health selection
 and audit, and Taskcluster inactivity for the exact worker identity again. A
 final SSH-side check verifies the boot ID, process state, and hold before
 requesting a reboot. The fleet circuit breaker counts both paths in the same
-cycle. `--no-reset` keeps Check 2 read-only.
+cycle. `--no-reset` keeps worker diagnosis read-only.
 
 #### Ubuntu 24.04 GDM autologin stall
 
@@ -314,7 +313,7 @@ no worker launch, running worker or task, or operator hold. The report records
 the timeout and any terminal server activation. The server can start after the
 desktop entry has already failed.
 
-Check 2 preview reports the evidence. Confirmed auto mode saves diagnostics,
+Preview mode reports the evidence. Confirmed auto mode saves diagnostics,
 rechecks Fleetroll and the Taskcluster identity, and confirms the same failure
 over SSH immediately before requesting one normal reboot per boot. Recovery
 requires a new boot, completed Puppet, a live worker with `workerReady`, and
@@ -399,7 +398,7 @@ moonshot_debugging_results/
   YYYYMMDD/
     run.log                     # One daily transcript and intervention history
     YYYYMMDDTHHMMSSz-ms025.md   # Per-host hang report + fleetroll audit
-    *-worker-diagnosis.json     # Check 2 diagnosis and recovery evidence
+    *-worker-diagnosis.json     # Worker diagnosis and recovery evidence
     ...
 ```
 
@@ -410,7 +409,7 @@ distribution sections to browse older records.
 Generate the experimental browser report with `uv run moonshot_medic_overview2.py`.
 Open `moonshot_debugging_results/OVERVIEW2.html` to search hosts, expand a
 30-day activity timeline, or select a day in the reset and remediation chart.
-The report shows iLO resets and Check 2 SSH reboots and GDM restarts
+The report shows iLO resets and worker SSH reboots and GDM restarts
 separately. Host rows show the last remediation. The expanded timeline
 shows recovery actions and their outcomes, with diagnostic reports and
 other findings under **Diagnostics and other activity**. The report shows

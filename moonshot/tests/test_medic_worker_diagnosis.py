@@ -554,7 +554,7 @@ def test_tui_shows_scan_details_and_dated_single_row_logs(monkeypatch, tmp_path)
     status = json.loads(path.read_text())
     timestamp = status["fleet_health"]["updated_at"]
     check_2 = [
-        (f"  Check 2 · Fleetroll health · 3 hosts matched at scan time · {timestamp}", ""),
+        (f"  Worker health & diagnosis · 3 hosts matched at scan time · {timestamp}", ""),
         ("    Filter  healthy=n", "muted"),
         ("    ms126  Deferred · SSH audit timed out", "attention"),
         ("    ms155  Not diagnosed · Fleetroll health match", "attention"),
@@ -774,4 +774,4 @@ def test_fleet_freshness_blocks_check_2(monkeypatch, capsys, tmp_path, confirm):
     with pytest.raises(SystemExit) as exc:
         mm.main()
     assert exc.value.code == 1
-    assert "Check 2 — Fleetroll health: Skipped — Fleetroll freshness check failed" in capsys.readouterr().out
+    assert "Worker health & diagnosis: Skipped — Fleetroll freshness check failed" in capsys.readouterr().out
