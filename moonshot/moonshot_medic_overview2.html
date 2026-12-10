@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Moonshot Medic fleet health and host intervention history">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <title>Moonshot Medic · Fleet overview</title>
+  <style>
+<!-- REPORT THEME -->
+    #hosts > thead { position: sticky; top: 0; z-index: 1; }
+    #hosts { min-width: 51rem; }
+    #history > .table-scroll { max-height: 37rem; }
+    .attention-grid { border-top: 1px solid var(--border); display: grid; grid-template-columns: 1fr 1fr; }
+    .attention-grid > div { padding: .9rem 1.2rem; min-width: 0; }
+    .attention-grid > div + div { border-left: 1px solid var(--border); }
+    .attention-grid h3 { margin-bottom: .45rem; }
+    .flag { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .7rem; align-items: baseline; margin: .55rem 0; }
+    .flag .reason { grid-column: 2; }
+    .scan-deferrals { margin: .35rem 0; padding-inline-start: 1.2rem; }
+    .reason { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+    .badge { display: inline-block; width: fit-content; border: 1px solid transparent; border-radius: .3rem; padding: .15rem .42rem; font-size: .875rem; background: #29363d; }
+    .badge.attention { background: #392d21; border-color: #644b2e; color: var(--attention); }
+    .badge.failure { background: #3c2728; border-color: #654045; color: var(--failure); }
+    .badge.success { background: #263a2d; border-color: #405b46; color: var(--success); }
+    .attention-text { color: var(--attention); }
+    .filters { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
+    .filters input { width: min(15rem, 100%); }
+    .host-button { color: var(--accent); font: 600 .95rem var(--mono); text-decoration: underline; text-underline-offset: .2em; }
+    .host-row:hover td, .host-row:focus-within td { background: #202a2f; }
+    .host-row .reason { margin-top: .25rem; }
+    .action-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .5rem; }
+    .host-row time { display: block; font-size: .875rem; color: var(--muted); margin-top: .25rem; }
+    .host-row td:first-child { width: 12%; }
+    .host-row td:nth-child(2) { width: 28%; }
+    .host-row .number { min-width: 7rem; }
+    .host-detail > td { background: var(--inset); padding: 1rem; }
+    .host-detail h3 { margin-bottom: .3rem; }
+    .supporting-events { margin-top: .85rem; }
+    .supporting-events summary { cursor: pointer; color: var(--accent); }
+    .timeline { min-width: 40rem; margin-top: .6rem; }
+    .timeline td:first-child { white-space: nowrap; }
+    .timeline td:nth-child(3) { min-width: 10rem; }
+    .timeline td:last-child { min-width: 11rem; }
+    .evidence { display: flex; flex-wrap: wrap; gap: .35rem .75rem; font-size: .875rem; }
+    .legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: 0 1.2rem; }
+    .legend span::before { display: inline-block; width: .65rem; height: .65rem; margin-right: .4rem; border-radius: .15rem; content: ""; }
+    .legend-ilo::before { background: var(--ilo); }
+    .legend-remediation::before { background: var(--remediation); }
+    .chart-detail .contributors { margin: .45rem 0 0; padding: 0; list-style: none; display: grid; gap: .35rem; }
+    .chart-detail button { text-align: left; }
+    @media (max-width: 37rem) {
+      .attention-grid { grid-template-columns: 1fr; }
+      .attention-grid > div + div { border-left: 0; border-top: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div>
+        <pre class="logo" aria-hidden="true"><!-- MEDIC LOGO --></pre>
+        <h1>Fleet overview, v2</h1>
+      </div>
+      <div class="snapshot">
+        <nav class="overview-nav" aria-label="Medic reports">
+          <a href="OVERVIEW.html">Overview 1</a>
+          <a href="OVERVIEW2.html" aria-current="page">Overview 2</a>
+        </nav>
+        <p class="secondary">Report generated <time id="generated"></time></p>
+        <label class="zone secondary">Timezone
+          <select id="zone" class="control"><option value="local">Local</option><option value="utc">UTC</option></select>
+        </label>
+      </div>
+    </header>
+
+    <section class="panel" aria-labelledby="trend-heading">
+      <header class="panel-head">
+        <h2 id="trend-heading">Reset and remediation activity · 30 days</h2>
+        <p class="secondary">UTC days · Select a day to see its hosts</p>
+      </header>
+      <div class="legend secondary" aria-label="Chart legend">
+        <span class="legend-ilo">iLO resets</span><span class="legend-remediation">Worker remediations</span>
+        <p>Counts include failed and unverified attempts. Deferred actions appear in host history.</p>
+      </div>
+      <div class="chart-scroll"><div id="chart" class="chart" role="group" aria-label="Reset and remediation attempts by UTC day"></div></div>
+      <div id="chart-detail" class="chart-detail" aria-live="polite"></div>
+    </section>
+
+    <div id="metrics" aria-label="Fleet totals"></div>
+
+    <section class="panel" aria-labelledby="attention-heading">
+      <header class="panel-head"><h2 id="attention-heading">Needs attention</h2></header>
+      <div class="attention-grid">
+        <div><h3>Hosts in backoff</h3><div id="backoff"></div></div>
+        <div>
+          <h3>Worker health &amp; diagnosis · Latest completed automatic scan</h3>
+          <p id="scan" class="secondary"></p>
+          <div id="findings"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="history" aria-labelledby="hosts-heading">
+      <header class="panel-head">
+        <div><h2 id="hosts-heading">Reset and remediation history</h2><p id="host-count" class="secondary" aria-live="polite"></p></div>
+        <div class="filters">
+          <label for="search" class="secondary">Search host</label>
+          <input class="control" id="search" type="search" placeholder="ms126" autocomplete="off">
+          <select class="control" id="filter" aria-label="Filter hosts">
+            <option value="all">All hosts</option>
+            <option value="backoff">In backoff</option>
+            <option value="failure">Remediation failed in last 7 days</option>
+            <option value="diagnosed">Latest worker findings</option>
+            <option value="repeated">2+ iLO resets in last 30 days</option>
+            <option value="remediated">Worker remediation in last 30 days</option>
+          </select>
+          <button class="control" id="priority" type="button">Sort by priority</button>
+        </div>
+      </header>
+      <div class="table-scroll">
+        <table id="hosts">
+          <thead><tr>
+            <th scope="col"><button type="button" data-sort="label">Host</button></th>
+            <th scope="col"><button type="button" data-sort="time">Last remediation</button></th>
+            <th scope="col"><button type="button" data-sort="resets30">iLO resets · 30d</button></th>
+            <th scope="col"><button type="button" data-sort="remediations30">Worker remediations · 30d</button></th>
+            <th scope="col"><button type="button" data-sort="failureStreak">Reset failure streak</button></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="empty" class="empty" hidden>No hosts match these filters.</p>
+    </section>
+
+    <section class="panel" aria-label="Historical counts">
+      <details class="archive">
+        <summary>Diagnostics collected by day</summary>
+        <table><thead><tr><th scope="col">UTC date</th><th scope="col">Reports collected</th></tr></thead><tbody id="daily"></tbody></table>
+        <p class="empty" id="daily-empty" hidden>No diagnostics reports found.</p>
+      </details>
+      <details class="archive">
+        <summary>Lifetime iLO reset distribution</summary>
+        <p class="secondary">Counts are based on verified resets in saved Medic state and configured inventory.</p>
+        <table><thead><tr><th scope="col">Verified iLO resets per host</th><th scope="col">Hosts</th></tr></thead><tbody id="distribution"></tbody></table>
+      </details>
+    </section>
+    <footer class="secondary">Moonshot Medic</footer>
+    <noscript><p class="empty">Enable JavaScript to browse the report snapshot.</p></noscript>
+  </main>
+  <script id="report-data" type="application/json"><!-- REPORT DATA --></script>
+  <script>
+    const report = JSON.parse(document.querySelector("#report-data").textContent);
+    const $ = selector => document.querySelector(selector);
+    const locationState = new URLSearchParams(location.hash.slice(1));
+    const keys = ["label", "time", "resets30", "remediations30", "failureStreak", "priority"];
+    const savedSort = locationState.get("sort");
+    const state = {
+      search: locationState.get("q") || "",
+      filter: "all",
+      sort: keys.includes(savedSort) ? savedSort : "time",
+      ascending: keys.includes(savedSort) && locationState.get("direction") === "asc",
+      zone: locationState.get("zone") === "utc" ? "utc" : "local",
+      open: locationState.get("host") || "",
+      day: report.trend.find(day => day.date === locationState.get("day"))?.date
+        || report.trend.findLast(day => day.total > 0)?.date || report.trend.at(-1)?.date,
+    };
+    const findings = report.latestScan?.findings || [];
+    const diagnosed = new Set(findings.map(finding => finding.host));
+    const attentionFindings = new Set(findings.filter(finding =>
+      finding.outcome !== "Deferred" && finding.tone === "attention").map(finding => finding.host));
+
+    function node(tag, text, className) {
+      const element = document.createElement(tag);
+      if (text !== undefined) element.textContent = text;
+      if (className) element.className = className;
+      return element;
+    }
+
+    function saveView() {
+      const params = new URLSearchParams({
+        q: state.search, filter: state.filter, sort: state.sort,
+        direction: state.ascending ? "asc" : "desc", zone: state.zone,
+        host: state.open, day: state.day,
+      });
+      history.replaceState(null, "", "#" + params);
+    }
+
+    function stamp(value, exact = false) {
+      const result = node("time");
+      result.dateTime = value;
+      result.dataset.time = value;
+      if (exact) result.dataset.exact = "";
+      updateTime(result);
+      return result;
+    }
+
+    function updateTime(element) {
+      const date = new Date(element.dataset.time);
+      const timezone = state.zone === "utc" ? { timeZone: "UTC", timeZoneName: "short" } : {};
+      element.textContent = date.toLocaleString(undefined, {
+        year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+        ...(Object.hasOwn(element.dataset, "exact") ? { second: "2-digit" } : {}), ...timezone,
+      });
+      element.title = date.toISOString();
+    }
+
+    function badge(text, tone) {
+      return node("span", text, "badge " + tone);
+    }
+
+    function hostButton(label, host, action) {
+      const button = node("button", label, "host-button");
+      button.type = "button";
+      button.addEventListener("click", () => action(host));
+      return button;
+    }
+
+    function hostWithOS(host, label) {
+      const container = node("span", undefined, "host-with-os");
+      container.append(host);
+      const os = report.hostOS?.[label];
+      if (os) {
+        const badge = node("span", os.label, "os-badge");
+        badge.dataset.os = os.label;
+        badge.title = "Last observed in diagnostics at " + os.observed_at;
+        container.append(badge);
+      }
+      return container;
+    }
+
+    function jumpToHost(host) {
+      state.search = report.hosts.find(row => row.host === host)?.label || host;
+      state.filter = "all";
+      state.open = host;
+      syncControls();
+      renderHosts();
+      saveView();
+      const button = [...document.querySelectorAll("#hosts button[data-host]")].find(item => item.dataset.host === host);
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: "center" });
+    }
+
+    function renderAttention() {
+      const backoff = report.hosts.filter(host => host.backoff);
+      const container = $("#backoff");
+      if (!backoff.length) container.append(node("p", "No hosts in backoff.", "secondary"));
+      for (const host of backoff) {
+        const flag = node("div", undefined, "flag");
+        const retry = node("span", "Retry after ", "secondary");
+        retry.append(stamp(host.backoff));
+        flag.append(hostWithOS(hostButton(host.label, host.host, jumpToHost), host.label), retry,
+          node("p", host.backoffReason, "reason"));
+        container.append(flag);
+      }
+      const latest = report.latestScan;
+      if (!latest) {
+        $("#scan").textContent = "No completed automatic scan found in the last 30 days.";
+        return;
+      }
+      $("#scan").append(stamp(latest.end));
+      if (latest.health) $("#scan").append(" · " + latest.health);
+      const scanFindings = $("#findings");
+      if (!findings.length) scanFindings.append(node("p", "No saved worker findings for this scan.", "secondary"));
+      const deferrals = new Map();
+      for (const finding of findings) {
+        if (finding.outcome === "Deferred") {
+          const reason = finding.reason || "Reason unrecorded";
+          deferrals.set(reason, (deferrals.get(reason) || 0) + 1);
+          continue;
+        }
+        const flag = node("div", undefined, "flag");
+        const label = report.hosts.find(row => row.host === finding.host)?.label || finding.host;
+        flag.append(hostWithOS(hostButton(label, finding.host, jumpToHost), label), badge(finding.outcome, finding.tone));
+        if (finding.trigger) flag.append(node("p", actionLabel(finding), "reason"));
+        if (finding.reason) flag.append(node("p", finding.reason, "reason"));
+        scanFindings.append(flag);
+      }
+      if (deferrals.size) {
+        const summary = node("ul", undefined, "scan-deferrals secondary");
+        for (const [reason, count] of [...deferrals].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+          summary.append(node("li", count + " deferred · " + reason));
+        }
+        scanFindings.append(summary);
+      }
+    }
+
+    function renderMetrics() {
+      for (const [label, value, filter, recent] of [
+        ["Hosts in backoff", report.stats.backoff, "backoff"],
+        ["Hosts with remediation failures · 7d", report.stats.recentFailures, "failure"],
+        ["iLO resets · 7d", report.stats.resets7, null, report.stats.resets24],
+        ["Worker remediations · 7d", report.stats.remediations7, null, report.stats.remediations24],
+      ]) {
+        const metric = node(filter ? "button" : "div", undefined, "metric");
+        if (filter) {
+          metric.type = "button";
+          metric.dataset.filter = filter;
+          metric.addEventListener("click", () => {
+            state.search = "";
+            state.filter = state.filter === filter ? "all" : filter;
+            syncControls();
+            renderHosts();
+            saveView();
+            $("#history").scrollIntoView({ block: "start" });
+          });
+        }
+        const caption = node("div");
+        caption.append(node("span", label, "muted"));
+        if (recent !== undefined) caption.append(node("p", recent + " in the last 24h", "secondary"));
+        metric.append(node("strong", value, "number" + (filter && value ? " attention-text" : "")), caption);
+        $("#metrics").append(metric);
+      }
+    }
+
+    function syncControls() {
+      $("#search").value = state.search;
+      $("#filter").value = state.filter;
+      $("#zone").value = state.zone;
+      for (const metric of document.querySelectorAll("button.metric")) {
+        metric.setAttribute("aria-pressed", state.filter === metric.dataset.filter);
+      }
+    }
+
+    function matchesFilter(host) {
+      switch (state.filter) {
+        case "backoff": return Boolean(host.backoff);
+        case "failure": return host.recentFailure;
+        case "diagnosed": return diagnosed.has(host.host);
+        case "repeated": return host.resets30 >= 2;
+        case "remediated": return host.remediations30 > 0;
+        default: return true;
+      }
+    }
+
+    function priority(host) {
+      if (host.backoff) return 0;
+      if (attentionFindings.has(host.host)) return 1;
+      if (host.recentFailure) return 2;
+      if (host.resets30 + host.remediations30 >= 2) return 3;
+      return 4;
+    }
+
+    function byHost(a, b) {
+      return a.label.localeCompare(b.label, undefined, { numeric: true }) || a.host.localeCompare(b.host);
+    }
+
+    function compareHosts(a, b) {
+      if (state.sort === "priority") {
+        return priority(a) - priority(b) ||
+          (b.resets30 + b.remediations30) - (a.resets30 + a.remediations30) || byHost(a, b);
+      }
+      const key = state.sort;
+      const value = host => key === "time" ? host.lastAction?.time : host[key];
+      const av = value(a), bv = value(b);
+      if (av == null || bv == null) return Number(av == null) - Number(bv == null) || byHost(a, b);
+      const order = typeof av === "number" ? av - bv : av.localeCompare(bv, undefined, { numeric: true });
+      return (state.ascending ? order : -order) || byHost(a, b);
+    }
+
+    function actionLabel(event) {
+      return [event.action, event.trigger].filter(Boolean).join(" · ");
+    }
+
+    function checkLabel(event) {
+      if (event.check) return event.check;
+      return event.action === "iLO reset" || event.action === "Clock repair" ? "Check unrecorded" : "—";
+    }
+
+    function appendEventTime(cell, event, exact = false) {
+      cell.append(stamp(event.time, exact));
+      if (event.time_note) cell.append(node("p", event.time_note, "reason"));
+    }
+
+    function eventTable(events, label) {
+      const wrapper = node("div", undefined, "table-scroll");
+      const table = node("table", undefined, "timeline");
+      table.setAttribute("aria-label", label);
+      const header = table.createTHead().insertRow();
+      for (const label of ["Time", "Source", "Action", "Outcome", "Evidence"]) {
+        const heading = node("th", label);
+        heading.scope = "col";
+        header.append(heading);
+      }
+      const body = table.createTBody();
+      for (const event of events) {
+        const row = body.insertRow();
+        appendEventTime(row.insertCell(), event, true);
+        row.insertCell().textContent = checkLabel(event);
+        row.insertCell().textContent = actionLabel(event);
+        const outcome = row.insertCell();
+        outcome.append(badge(event.outcome, event.tone));
+        if (event.reason) outcome.append(node("p", event.reason, "reason"));
+        const evidence = node("div", undefined, "evidence");
+        for (const link of event.links) {
+          const anchor = node("a", link.label);
+          anchor.href = link.href;
+          evidence.append(anchor);
+        }
+        row.insertCell().append(evidence);
+      }
+      wrapper.append(table);
+      return wrapper;
+    }
+
+    function timeline(host) {
+      const detail = node("tr", undefined, "host-detail");
+      detail.id = "events-" + host.host;
+      const cell = detail.insertCell();
+      cell.colSpan = 5;
+      const hostname = node("p", undefined, "secondary");
+      hostname.append(hostWithOS(node("span", host.host), host.label));
+      cell.append(node("h3", host.label + " · Remediation in the last 30 days"), hostname);
+      const os = report.hostOS?.[host.label];
+      if (os) {
+        const observed = node("p", "OS last observed in diagnostics ", "secondary");
+        observed.append(stamp(os.observed_at));
+        cell.append(observed);
+      }
+      if (host.events.length) {
+        cell.append(eventTable(host.events, "Remediation activity"));
+      } else {
+        cell.append(node("p", "No remediations recorded in this window.", "empty"));
+      }
+      if (host.supportingEvents.length) {
+        const supporting = node("details", undefined, "supporting-events");
+        supporting.append(
+          node("summary", "Diagnostics and other activity · " + host.supportingEvents.length),
+          eventTable(host.supportingEvents, "Diagnostics and other activity")
+        );
+        cell.append(supporting);
+      }
+      return detail;
+    }
+
+    function recoveryCell(cell, count, event, showAction) {
+      cell.append(node("span", count, "number"));
+      if (!event) return;
+      cell.append(node("p", showAction ? actionLabel(event) : checkLabel(event), "reason"));
+      appendEventTime(cell, event);
+    }
+
+    function hostRow(host, body) {
+      const row = body.insertRow();
+      row.className = "host-row";
+      const control = hostButton(host.label, host.host, key => {
+        const open = state.open !== key;
+        const previous = document.querySelector("#hosts .host-detail");
+        if (previous) {
+          previous.previousElementSibling.querySelector(".host-button").setAttribute("aria-expanded", "false");
+          previous.remove();
+        }
+        state.open = open ? key : "";
+        control.setAttribute("aria-expanded", open);
+        if (open) row.after(timeline(host));
+        saveView();
+      });
+      control.dataset.host = host.host;
+      control.setAttribute("aria-expanded", state.open === host.host);
+      control.setAttribute("aria-controls", "events-" + host.host);
+      const hostCell = row.insertCell();
+      hostCell.append(hostWithOS(control, host.label));
+      if (host.backoff) hostCell.append(node("p", "In backoff", "reason attention-text"));
+      const lastAction = row.insertCell();
+      if (host.lastAction) {
+        const summary = node("div", undefined, "action-summary");
+        summary.append(node("span", actionLabel(host.lastAction)), badge(host.lastAction.outcome, host.lastAction.tone));
+        lastAction.append(summary);
+        appendEventTime(lastAction, host.lastAction);
+      }
+      else lastAction.append(node("span", "No recorded remediation", "muted"));
+      recoveryCell(row.insertCell(), host.resets30, host.lastReset, false);
+      recoveryCell(row.insertCell(), host.remediations30, host.lastRemediation, true);
+      const streak = row.insertCell();
+      streak.className = host.failureStreak ? "number attention-text" : "number";
+      streak.textContent = host.failureStreak;
+      if (state.open === host.host) row.after(timeline(host));
+    }
+
+    function renderHosts() {
+      const needle = state.search.trim().toLowerCase();
+      const rows = report.hosts.filter(host => matchesFilter(host) &&
+        (host.label.includes(needle) || host.host.toLowerCase().includes(needle))).sort(compareHosts);
+      const body = $("#hosts tbody");
+      body.replaceChildren();
+      for (const host of rows) hostRow(host, body);
+      $("#host-count").textContent = rows.length + " of " + report.hosts.length + " hosts";
+      $("#empty").hidden = rows.length > 0;
+      for (const control of document.querySelectorAll("#hosts > thead button[data-sort]")) {
+        const column = control.parentElement;
+        if (control.dataset.sort === state.sort) column.setAttribute("aria-sort", state.ascending ? "ascending" : "descending");
+        else column.removeAttribute("aria-sort");
+      }
+    }
+
+    function dayTotals(day) {
+      const totals = { ilo: 0, remediation: 0 };
+      for (const action of day.actions) totals[action.category] += action.count;
+      return totals;
+    }
+
+    function dayLabel(day) {
+      const totals = dayTotals(day);
+      return day.date + " UTC · " + totals.ilo + " iLO " + (totals.ilo === 1 ? "reset" : "resets") +
+        " · " + totals.remediation + " worker " + (totals.remediation === 1 ? "remediation" : "remediations");
+    }
+
+    function selectDay(day) {
+      state.day = day.date;
+      for (const bar of document.querySelectorAll(".bar")) bar.setAttribute("aria-pressed", bar.dataset.day === day.date);
+      const detail = $("#chart-detail");
+      detail.replaceChildren(node("strong", dayLabel(day)));
+      if (day.total === 0) return;
+      const contributors = node("ul", undefined, "contributors");
+      for (const action of [...day.actions].sort((a, b) => b.count - a.count || byHost(a, b))) {
+        const item = node("li");
+        const description = [checkLabel(action), actionLabel(action)].join(" · ");
+        item.append(hostWithOS(hostButton(action.label, action.host, jumpToHost), action.label),
+          node("span", " · " + description + (action.count > 1 ? " ×" + action.count : ""), "secondary"));
+        contributors.append(item);
+      }
+      detail.append(contributors);
+    }
+
+    function renderTrend() {
+      const peak = Math.max(...report.trend.map(day => day.total), 1);
+      for (const [index, day] of report.trend.entries()) {
+        const control = node("button", undefined, "bar");
+        control.type = "button";
+        control.dataset.day = day.date;
+        control.title = dayLabel(day);
+        control.setAttribute("aria-label", control.title);
+        const track = node("span", undefined, "bar-track");
+        for (const [category, count] of Object.entries(dayTotals(day))) {
+          if (!count) continue;
+          const fill = node("span", undefined, "bar-fill " + category);
+          fill.style.setProperty("--bar-size", 100 * count / peak + "%");
+          track.append(fill);
+        }
+        control.append(track, node("span", index % 7 === 0 ? day.date.slice(5) : "", "bar-date"));
+        control.addEventListener("click", () => { selectDay(day); saveView(); });
+        $("#chart").append(control);
+      }
+      const selected = report.trend.find(day => day.date === state.day);
+      if (selected) selectDay(selected);
+    }
+
+    for (const item of report.daily) {
+      const row = $("#daily").insertRow();
+      row.insertCell().textContent = item.date;
+      row.insertCell().textContent = item.count;
+    }
+    $("#daily-empty").hidden = report.daily.length > 0;
+    for (const [resets, hosts] of report.distribution) {
+      const row = $("#distribution").insertRow();
+      row.insertCell().textContent = resets;
+      row.insertCell().textContent = hosts;
+    }
+    if ([...$("#filter").options].some(option => option.value === locationState.get("filter"))) {
+      state.filter = locationState.get("filter");
+    }
+    const generated = $("#generated");
+    generated.dataset.time = generated.dateTime = report.generated;
+    updateTime(generated);
+    renderMetrics();
+    renderAttention();
+    syncControls();
+    renderHosts();
+    renderTrend();
+
+    $("#search").addEventListener("input", event => {
+      state.search = event.target.value;
+      renderHosts();
+      saveView();
+    });
+    $("#filter").addEventListener("change", event => {
+      state.filter = event.target.value;
+      syncControls();
+      renderHosts();
+      saveView();
+    });
+    $("#zone").addEventListener("change", event => {
+      state.zone = event.target.value;
+      document.querySelectorAll("time[data-time]").forEach(updateTime);
+      saveView();
+    });
+    $("#priority").addEventListener("click", () => {
+      state.sort = "priority";
+      renderHosts();
+      saveView();
+    });
+    for (const button of document.querySelectorAll("#hosts > thead button[data-sort]")) {
+      button.addEventListener("click", () => {
+        const key = button.dataset.sort;
+        state.ascending = key === state.sort ? !state.ascending : key === "label";
+        state.sort = key;
+        renderHosts();
+        saveView();
+      });
+    }
+  </script>
+</body>
+</html>
