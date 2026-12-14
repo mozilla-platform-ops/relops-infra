@@ -185,6 +185,13 @@ serializes their reimage steps.
 During the OS install wait, the oneshot writes a countdown line every 30
 seconds to the host log.
 
+Before reimaging, the oneshot tries to write a sentinel to the existing
+filesystem using your SSH-configured login or the deployment account. If both
+fail, imaging continues. After the install wait, it tries the same accounts
+to check for the sentinel. TCP and authenticated SSH share a ten-minute
+deadline. A surviving sentinel or an unexpected Ubuntu version stops the
+oneshot before Puppet. The probes use `python3` for wall-clock timeouts.
+
 In either interface, press Ctrl-C once to finish the active oneshots and
 exit before starting another host. Press Ctrl-C again to terminate the active
 local process groups immediately. An imaging or bootstrap step already launched
