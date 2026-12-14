@@ -318,6 +318,9 @@ if [[ -n "$RONIN_SETTINGS_PATH" ]]; then
 fi
 
 # confirm with user before proceeding
+if [[ -z "${SKIP_REIMAGE:-}" ]]; then
+  echo "Drain workers and let Taskcluster tasks finish. Reimaging forces power off." >&2
+fi
 read -p "Proceed? (y/N) " -n 1 -r || true
 echo ""  # move to a new line
 if [[ ! "${REPLY:-}" =~ ^[Yy]$ ]] ; then

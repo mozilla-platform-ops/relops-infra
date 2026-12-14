@@ -169,6 +169,8 @@ host's stage and elapsed time, time since its last log output, and host logs.
 New and resumed dashboard queues open paused. Press Space to start, or pass
 `--start-immediately` to start when the dashboard opens. Plain output
 (`--no-tui`, also the default when redirected) starts immediately.
+Before starting a reimage, drain the workers and wait for their Taskcluster
+tasks to finish. Reimaging forcibly powers off each cartridge.
 Use ↑/↓ to select a host, `f` to follow the active host, Tab for batch events,
 and Page Up/Down to browse recent output. The dashboard ignores mouse-wheel
 input. Once started, Space pauses new launches while active hosts finish.

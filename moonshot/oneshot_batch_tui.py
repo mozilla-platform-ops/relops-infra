@@ -159,7 +159,12 @@ class BatchView:
                 self.colors[name] = curses.color_pair(index)
 
     def refresh(
-        self, state: dict, notice: str = "", retry_hosts: Collection[str] = ()
+        self,
+        state: dict,
+        notice: str = "",
+        retry_hosts: Collection[str] = (),
+        *,
+        warning: str = "",
     ) -> int:
         screen = self.screen
         key = read_dashboard_key(screen)
@@ -263,11 +268,18 @@ class BatchView:
             curses.A_BOLD if notice else curses.A_DIM,
         )
 
+        heading_row = 5
+        if warning:
+            put(heading_row, 0, warning, self.colors.get("running", 0) | curses.A_BOLD)
+            heading_row += 1
+        first_body_row = heading_row + 1
         pane_width = min(37, width // 2)
-        body_rows = height - 7
+        body_rows = height - first_body_row - 1
         first = max(0, min(selected_index - body_rows // 2, len(names) - body_rows))
-        put(5, 0, "Hosts", accent)
-        for row, name in enumerate(names[first : first + body_rows], start=6):
+        put(heading_row, 0, "Hosts", accent)
+        for row, name in enumerate(
+            names[first : first + body_rows], start=first_body_row
+        ):
             status = hosts[name]["status"]
             shown_status = status.replace("_", " ")
             if pane_width < 31:
@@ -286,7 +298,7 @@ class BatchView:
 
         log_name = "status.log" if self.event_log else hosts[selected]["log"]
         put(
-            5,
+            heading_row,
             pane_width,
             f"{log_name}  [{'history' if self.scroll else 'tail'}]",
             accent,
@@ -301,11 +313,11 @@ class BatchView:
         self.scroll = max(0, min(self.scroll, len(lines) - body_rows))
         line_end = len(lines) - self.scroll
         for row, line in enumerate(
-            lines[max(0, line_end - body_rows) : line_end], start=6
+            lines[max(0, line_end - body_rows) : line_end], start=first_body_row
         ):
             put(row, pane_width, line)
         if not lines:
-            put(6, pane_width, "Waiting for output", curses.A_DIM)
+            put(first_body_row, pane_width, "Waiting for output", curses.A_DIM)
 
         browse = "↑↓ Host  f Follow  Tab Events  PgUp/PgDn Log"
         controls = (

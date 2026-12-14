@@ -54,6 +54,7 @@ def test_dashboard_caps_parallelism_and_drains_slots_when_lowered(batch_runner):
     ) as dashboard:
         try:
             dashboard.expect_exact("Paused. Press Space to start the queue.")
+            dashboard.expect_exact("Drain workers and let Taskcluster tasks finish.")
             (batch,) = (tmp_path / "logs").iterdir()
             wait_for(batch, 1, queued=HOSTS)
             dashboard.send("+++++")
@@ -95,6 +96,7 @@ def test_failure_stops_launches_and_lets_other_hosts_finish(batch_runner):
         timeout=5,
     ) as dashboard:
         dashboard.expect_exact("Batch logs: ")
+        dashboard.expect_exact("Drain workers and let Taskcluster tasks finish.")
         (batch,) = (tmp_path / "logs").iterdir()
         wait_for(batch, 2, running=["056", "091"], queued=["057", "136", "181", "226"])
 

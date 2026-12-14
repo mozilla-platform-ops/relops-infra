@@ -23,6 +23,9 @@ from oneshot_batch_tui import BatchView, watch_batch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 MAX_CONCURRENCY = 4
+REIMAGE_WARNING = (
+    "Drain workers and let Taskcluster tasks finish. Reimaging forces power off."
+)
 GENERIC = "oneshot_linux.sh"
 HARDENED = {"oneshot_hardened_1804_talos.sh", "oneshot_hardened_2404_talos.sh"}
 COMPLETED = {"succeeded", "previewed", "bootstrap_started"}
@@ -233,6 +236,9 @@ def run_batch(
     armed_retries: set[str] = set()
     halt_for_failure = False
     view = BatchView(screen, directory) if screen is not None else None
+    warning = (
+        REIMAGE_WARNING if args.confirm and not os.environ.get("SKIP_REIMAGE") else ""
+    )
     notice = (
         "Paused. Press Space to start the queue." if control.paused and queue else ""
     )
@@ -250,7 +256,12 @@ def run_batch(
         def tick() -> None:
             nonlocal notice, reported_interrupts
             if view is not None:
-                key = view.refresh(state, notice, armed_retries)
+                key = view.refresh(
+                    state,
+                    notice,
+                    armed_retries,
+                    warning=warning if queue and control.paused else "",
+                )
                 if key == ord(" ") and not control.interrupts:
                     control.paused = not control.paused
                     notice = (
@@ -362,6 +373,8 @@ def run_batch(
                 f"Previous attempt on {host} ended before recording a result; marked interrupted."
             )
         log_event(f"Queue ({total}): {' '.join(queue)}")
+        if queue and warning:
+            log_event(warning)
         if queue and control.paused:
             log_event("Queue starts paused. Press Space to start.")
 
