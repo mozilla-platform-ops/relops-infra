@@ -205,10 +205,13 @@ tracks each host's state, attempt count, timestamps, and exit code. The
 `status.log` records events, and each host log captures the command and output
 from every attempt. The batch stops starting hosts at the first failure by
 default and lets active oneshots finish. The dashboard stays open for review.
-Select a failed or interrupted host, press `R` to queue its retry, and press
-Space to run it. A retry runs the original oneshot from the beginning. Press
-`R` again before starting to cancel that retry. Use `--keep-going` to process
-the remaining hosts automatically and return a nonzero status if any host fails.
+Select a failed or interrupted host and press `C` to queue a converge-only
+retry or `R` to rerun the original oneshot. The dashboard suggests `C` when
+the last attempt got past the install wait and stopped before Puppet delivery.
+A converge-only retry uses the existing SSH host-key and Ubuntu version
+checks. Press Space to start the queue, or press the selected retry key
+again before starting to cancel it. Use `--keep-going` to process the
+remaining hosts automatically and return a nonzero status if any host fails.
 
 Each launch prints a copyable resume command. If a confirmed launch matches
 the script, role, OS, settings-file path, and host set of an earlier batch

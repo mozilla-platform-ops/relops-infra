@@ -192,8 +192,12 @@ def kill_oneshot(process: subprocess.Popen) -> None:
 
 
 def start_oneshot(
-    command: list[str], log, lock_fd: int, confirm: bool
+    command: list[str], log, lock_fd: int, confirm: bool, *, converge_only: bool = False
 ) -> subprocess.Popen:
+    env = None
+    if converge_only:
+        env = dict(os.environ, SKIP_REIMAGE="1")
+        env.pop("SKIP_CONVERGE", None)
     # The terminal's Ctrl-C reaches the runner while workers keep running.
     process = subprocess.Popen(
         command,
@@ -202,6 +206,7 @@ def start_oneshot(
         stderr=subprocess.STDOUT,
         pass_fds=(lock_fd,),
         start_new_session=True,
+        env=env,
     )
     try:
         if process.stdin is not None:
@@ -233,7 +238,7 @@ def run_batch(
     total = len(queue)
     active: dict[str, subprocess.Popen] = {}
     forced: set[str] = set()
-    armed_retries: set[str] = set()
+    retry_modes = {host: "full" for host in queue if hosts[host]["status"] in RETRYABLE}
     halt_for_failure = False
     view = BatchView(screen, directory) if screen is not None else None
     warning = (
@@ -259,8 +264,11 @@ def run_batch(
                 key = view.refresh(
                     state,
                     notice,
-                    armed_retries,
-                    warning=warning if queue and control.paused else "",
+                    retry_modes,
+                    warning=warning
+                    if control.paused
+                    and any(retry_modes.get(host) != "converge-only" for host in queue)
+                    else "",
                 )
                 if key == ord(" ") and not control.interrupts:
                     control.paused = not control.paused
@@ -279,8 +287,11 @@ def run_batch(
                         log_event(f"Concurrency set to {limit}")
                 elif key == ord("q") and not control.interrupts:
                     control.interrupt(None, None)
-                elif key == ord("R") and not control.interrupts:
-                    change_retry(view.focused_host)
+                elif key in (ord("R"), ord("C")) and not control.interrupts:
+                    change_retry(
+                        view.focused_host,
+                        "converge-only" if key == ord("C") else "full",
+                    )
             if control.interrupts > reported_interrupts:
                 if not active:
                     notice = "Exiting with queued hosts saved."
@@ -293,24 +304,26 @@ def run_batch(
                 log_event(notice)
                 reported_interrupts = control.interrupts
 
-        def change_retry(host: str | None) -> None:
+        def change_retry(host: str | None, mode: str) -> None:
             nonlocal notice, total
             if host is None or hosts[host]["status"] not in RETRYABLE:
                 notice = "Select a failed or interrupted host to retry."
-            elif host in armed_retries:
-                armed_retries.remove(host)
+            elif retry_modes.get(host) == mode:
+                del retry_modes[host]
                 queue.remove(host)
                 total -= 1
                 notice = f"Retry canceled for {host}."
                 log_event(notice)
-            elif host in queue:
-                notice = f"{host} is already queued for retry."
             else:
-                queue.insert(0, host)
-                armed_retries.add(host)
-                total += 1
+                if host not in retry_modes:
+                    queue.insert(0, host)
+                    total += 1
+                retry_modes[host] = mode
                 control.paused = True
-                notice = f"Retry queued for {host}. Space reruns the oneshot from the beginning."
+                if mode == "converge-only":
+                    notice = f"Converge-only retry queued for {host}. Space starts it."
+                else:
+                    notice = f"Retry queued for {host}. Space reruns the oneshot from the beginning."
                 log_event(notice)
 
         def finish_host(host: str, result: int) -> None:
@@ -335,12 +348,13 @@ def run_batch(
                     halt_for_failure = True
                 else:
                     control.paused = True
-                    notice = f"{host} failed. Press R on the host to retry or Space to continue."
+                    notice = f"{host} failed. Select the host to review its log and retry options."
                     log_event(f"Queue paused after failure on {host}")
 
         def launch_host(host: str) -> None:
             command = commands[host].argv
             entry = hosts[host]
+            converge_only = retry_modes.pop(host, "full") == "converge-only"
             log_path = directory / f"{host}.log"
             with log_path.open("ab") as log:
                 entry.update(
@@ -349,19 +363,27 @@ def run_batch(
                     started_at=timestamp(),
                     finished_at=None,
                     exit_code=None,
+                    operation="converge-only"
+                    if converge_only or os.environ.get("SKIP_REIMAGE")
+                    else "oneshot",
                 )
                 save_state(directory, state)
                 log_event(
                     f"START {total - len(queue)}/{total} {host} ({log_path.name})"
                 )
-                log.write(f"\n{entry['started_at']} $ {shlex.join(command)}\n".encode())
+                prefix = "SKIP_REIMAGE=1 " if converge_only else ""
+                log.write(
+                    f"\n{entry['started_at']} $ {prefix}{shlex.join(command)}\n".encode()
+                )
                 log.flush()
                 # The low-level script has no dry-run mode.
                 if not args.confirm and args.script == GENERIC:
                     finish_host(host, 0)
                     return
                 try:
-                    active[host] = start_oneshot(command, log, lock_fd, args.confirm)
+                    active[host] = start_oneshot(
+                        command, log, lock_fd, args.confirm, converge_only=converge_only
+                    )
                 except OSError as error:
                     log.write(f"{error}\n".encode())
                     finish_host(host, 1)
@@ -388,7 +410,7 @@ def run_batch(
                 )
             ):
                 if not queue and not active and not notice:
-                    notice = "Select a failed or interrupted host. R queues a retry, q exits."
+                    notice = "Select a failed or interrupted host. C converges, R retries, q exits."
                 tick()
                 if control.interrupts >= 2:
                     for host, process in active.items():
@@ -416,7 +438,6 @@ def run_batch(
                         queue, key=lambda host: chassis_load[commands[host].chassis]
                     )
                     queue.remove(host)
-                    armed_retries.discard(host)
                     launch_host(host)
                 time.sleep(0.1)
         finally:

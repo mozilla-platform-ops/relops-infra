@@ -6,7 +6,7 @@ import os
 import re
 import time
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,6 +41,7 @@ DASHBOARD_KEYS = {
     ord(" "),
     ord("q"),
     ord("R"),
+    ord("C"),
     ord("+"),
     ord("-"),
 }
@@ -118,6 +119,42 @@ def read_dashboard_key(screen: curses.window) -> int:
     return -1
 
 
+def convergence_hint(lines: list[str], *, converge_only: bool = False) -> str | None:
+    start = next(
+        (
+            i + 1
+            for i in range(len(lines) - 1, -1, -1)
+            if ATTEMPT_HEADER.match(lines[i].encode())
+        ),
+        0,
+    )
+    attempt = lines[start:]
+    if any(
+        line.startswith(
+            (
+                "Delivering bootstrap script",
+                "Running bootstrap script",
+                "Running private-branch Puppet bootstrap",
+                "Staging Vault",
+                "Error: expected ubuntu",
+                "Error: pre-image sentinel",
+                "Error: timed out waiting",
+            )
+        )
+        for line in attempt
+    ):
+        return None
+    if converge_only and any(
+        line.startswith("SSH host key verification failed") for line in attempt
+    ):
+        return "Verify the SSH host key, then retry with C."
+    if any(line.startswith("Verified ubuntu ") for line in attempt):
+        return "OS verified. Press C to converge only."
+    if "Sleep complete." in attempt:
+        return "Install wait finished. Try C to verify the OS and converge."
+    return None
+
+
 class BatchView:
     def __init__(
         self, screen: curses.window, directory: Path, *, read_only: bool = False
@@ -162,11 +199,12 @@ class BatchView:
         self,
         state: dict,
         notice: str = "",
-        retry_hosts: Collection[str] = (),
+        retry_modes: Mapping[str, str] | None = None,
         *,
         warning: str = "",
     ) -> int:
         screen = self.screen
+        retry_modes = retry_modes or {}
         key = read_dashboard_key(screen)
         height, width = screen.getmaxyx()
         hosts = state["hosts"]
@@ -228,7 +266,7 @@ class BatchView:
         put(0, 0, f"Moonshot batch  |  {mode}  |  {state['script']}", accent)
         completed = sum(counts[name] for name in FINISHED)
         attention = sum(counts[name] for name in ("failed", "interrupted")) - len(
-            retry_hosts
+            retry_modes
         )
         bar_width = min(18, max(5, width // 8))
         filled = completed * bar_width // len(names)
@@ -237,7 +275,7 @@ class BatchView:
             1,
             0,
             f"{len(running)}/{state.get('concurrency', 1)} active  "
-            f"[{bar}] {completed}/{len(names)} complete  {counts['queued'] + len(retry_hosts)} queued  {attention} attention",
+            f"[{bar}] {completed}/{len(names)} complete  {counts['queued'] + len(retry_modes)} queued  {attention} attention",
         )
         if active:
             entry = hosts[active]
@@ -272,6 +310,22 @@ class BatchView:
         if warning:
             put(heading_row, 0, warning, self.colors.get("running", 0) | curses.A_BOLD)
             heading_row += 1
+        log_name = "status.log" if self.event_log else hosts[selected]["log"]
+        lines = log_tail(self.directory / log_name)
+        if (
+            not self.read_only
+            and not self.event_log
+            and selected not in retry_modes
+            and hosts[selected]["status"] in {"failed", "interrupted"}
+            and (
+                hint := convergence_hint(
+                    lines,
+                    converge_only=hosts[selected].get("operation") == "converge-only",
+                )
+            )
+        ):
+            put(heading_row, 0, hint, accent)
+            heading_row += 1
         first_body_row = heading_row + 1
         pane_width = min(37, width // 2)
         body_rows = height - first_body_row - 1
@@ -288,22 +342,24 @@ class BatchView:
                     shown_status = "bootstrap"
             else:
                 name_label = name
-            if name in retry_hosts:
-                shown_status = "retry queued"
+            if name in retry_modes:
+                shown_status = (
+                    "converge queued"
+                    if retry_modes[name] == "converge-only"
+                    else "retry queued"
+                )
             tone = "failed" if status == "interrupted" else status
             style = self.colors.get(tone, 0)
             if name == selected and not self.event_log:
                 style |= curses.A_REVERSE
             put(row, 0, f"{name_label}  {shown_status}", style, pane_width - 2)
 
-        log_name = "status.log" if self.event_log else hosts[selected]["log"]
         put(
             heading_row,
             pane_width,
             f"{log_name}  [{'history' if self.scroll else 'tail'}]",
             accent,
         )
-        lines = log_tail(self.directory / log_name)
         if key == curses.KEY_PPAGE:
             self.scroll += body_rows
         elif key == curses.KEY_NPAGE:
@@ -323,7 +379,7 @@ class BatchView:
         controls = (
             "q Close"
             if self.read_only
-            else "Space Pause  R Retry  +/- Slots  Ctrl-C Stop"
+            else "Space Pause  R Retry  C Converge  +/- Slots  Ctrl-C Stop"
         )
         put(height - 1, 0, f"{controls}  |  {browse}", curses.A_REVERSE)
         screen.refresh()

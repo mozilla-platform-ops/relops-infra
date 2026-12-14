@@ -10,7 +10,12 @@ from unittest.mock import Mock
 import pexpect
 import pytest
 
-from oneshot_batch_tui import LOG_WINDOW, ActiveLog, read_dashboard_key
+from oneshot_batch_tui import (
+    LOG_WINDOW,
+    ActiveLog,
+    convergence_hint,
+    read_dashboard_key,
+)
 
 
 def test_mouse_reports_are_discarded_before_keyboard_input(monkeypatch):
@@ -22,6 +27,41 @@ def test_mouse_reports_are_discarded_before_keyboard_input(monkeypatch):
 
     assert read_dashboard_key(screen) == ord(" ")
     assert getmouse.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "latest, recommendation",
+    [
+        (["Sleep complete.", "syntax error"], "Try C"),
+        (["Verified ubuntu 24.04 on ms-056."], "OS verified"),
+        (["Sleep complete.", "Error: timed out waiting for port 22"], None),
+        (["Sleep complete.", "Error: pre-image sentinel still exists on ms-056"], None),
+        (["Sleep complete.", "Error: expected ubuntu 24.04, found ubuntu 18.04"], None),
+        (["Verified ubuntu 24.04", "Delivering bootstrap script to host..."], None),
+        (["Reimaging chassis 2 cartridge 11..."], None),
+    ],
+)
+def test_convergence_hint_uses_only_latest_attempt(latest, recommendation):
+    lines = [
+        "Verified ubuntu 24.04 before the latest attempt",
+        "2026-12-14T22:34:52+00:00 $ ./oneshot_linux.sh",
+        *latest,
+    ]
+    hint = convergence_hint(lines)
+    if recommendation is None:
+        assert hint is None
+    else:
+        assert hint and recommendation in hint
+
+
+def test_converge_only_hint_explains_a_stale_ssh_host_key():
+    lines = [
+        "SSH host key verification failed for ms-056; fix known_hosts before continuing."
+    ]
+    assert (
+        convergence_hint(lines, converge_only=True)
+        == "Verify the SSH host key, then retry with C."
+    )
 
 
 def test_mouse_burst_yields_to_batch_runner(monkeypatch):

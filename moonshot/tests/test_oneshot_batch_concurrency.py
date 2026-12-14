@@ -24,6 +24,7 @@ def batch_runner(tmp_path):
     wrapper.write_text(
         """#!/bin/bash
 read -rn1 answer && [[ "$answer" == y && "$2" == --confirm ]] || exit 91
+printf 'skip_reimage=%s skip_converge=%s\n' "${SKIP_REIMAGE:-unset}" "${SKIP_CONVERGE:-unset}"
 while [[ ! -f "release-$1" ]]; do sleep .05; done
 [[ ! -f "fail-$1" ]]
 """,
@@ -240,6 +241,69 @@ def test_dashboard_retries_only_selected_interrupted_host(batch_runner):
         saved = json.loads(status_file.read_text(encoding="utf-8"))
         assert saved["hosts"]["t-linux64-ms-056"]["attempts"] == 2
         assert saved["hosts"]["t-linux64-ms-057"]["attempts"] == 1
+
+
+def test_dashboard_suggests_and_runs_converge_only_for_one_failed_host(batch_runner):
+    term = "xterm"
+    try:
+        curses.setupterm(term)
+    except curses.error:
+        pytest.skip(f"{term} terminfo is unavailable")
+
+    batch = batch_runner / "logs" / "oneshot-batch-test"
+    batch.mkdir(parents=True)
+    failed, queued = "t-linux64-ms-056", "t-linux64-ms-057"
+    status_file = batch / "status.json"
+    status_file.write_text(
+        json.dumps(
+            {
+                "script": WRAPPER,
+                "role": None,
+                "os_version": None,
+                "ronin_settings": None,
+                "confirm": True,
+                "hosts": {
+                    failed: {"status": "failed", "attempts": 1, "log": f"{failed}.log"},
+                    queued: {"status": "queued", "attempts": 0, "log": f"{queued}.log"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (batch / f"{failed}.log").write_text(
+        "2026-12-14T22:34:52+00:00 $ ./oneshot_linux.sh\n"
+        "Reimaging started.\nSleep complete.\n"
+        "oneshot_linux.sh: line 407: syntax error near unexpected token\n",
+        encoding="utf-8",
+    )
+    release(batch_runner, "056", "057")
+
+    with pexpect.spawn(
+        sys.executable,
+        ["oneshot_batch.py", "--resume", str(batch), "--confirm"],
+        cwd=str(batch_runner),
+        env=dict(os.environ, TERM=term, SKIP_REIMAGE="", SKIP_CONVERGE="1"),
+        encoding="utf-8",
+        dimensions=(24, 120),
+        timeout=5,
+    ) as dashboard:
+        dashboard.expect_exact(
+            "Install wait finished. Try C to verify the OS and converge."
+        )
+        dashboard.send("C")
+        dashboard.expect_exact(f"Converge-only retry queued for {failed}.")
+        wait_for(batch, 1, failed=["056"], queued=["057"])
+        dashboard.send(" ")
+        dashboard.expect(pexpect.EOF)
+        dashboard.close()
+        assert dashboard.exitstatus == 0
+
+    saved = json.loads(status_file.read_text(encoding="utf-8"))["hosts"]
+    assert saved[failed]["operation"] == "converge-only"
+    assert saved[failed]["attempts"] == 2
+    assert saved[queued]["operation"] == "oneshot"
+    assert "skip_reimage=1 skip_converge=unset" in (batch / f"{failed}.log").read_text()
+    assert "skip_reimage=unset skip_converge=1" in (batch / f"{queued}.log").read_text()
 
 
 def release(directory, *worker_numbers):
