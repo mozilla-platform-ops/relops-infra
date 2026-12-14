@@ -25,6 +25,7 @@ def batch_runner(tmp_path):
         """#!/bin/bash
 read -rn1 answer && [[ "$answer" == y && "$2" == --confirm ]] || exit 91
 printf 'skip_reimage=%s skip_converge=%s\n' "${SKIP_REIMAGE:-unset}" "${SKIP_CONVERGE:-unset}"
+printf 'post_reimage=%s sentinel=%s\n' "${ONESHOT_POST_REIMAGE:-unset}" "${ONESHOT_PREIMAGE_SENTINEL:-unset}"
 while [[ ! -f "release-$1" ]]; do sleep .05; done
 [[ ! -f "fail-$1" ]]
 """,
@@ -272,6 +273,7 @@ def test_dashboard_suggests_and_runs_converge_only_for_one_failed_host(batch_run
     )
     (batch / f"{failed}.log").write_text(
         "2026-12-14T22:34:52+00:00 $ ./oneshot_linux.sh\n"
+        "Pre-image sentinel path: /var/tmp/moonshot-reimage.abc123ABC456\n"
         "Reimaging started.\nSleep complete.\n"
         "oneshot_linux.sh: line 407: syntax error near unexpected token\n",
         encoding="utf-8",
@@ -303,7 +305,12 @@ def test_dashboard_suggests_and_runs_converge_only_for_one_failed_host(batch_run
     assert saved[failed]["attempts"] == 2
     assert saved[queued]["operation"] == "oneshot"
     assert "skip_reimage=1 skip_converge=unset" in (batch / f"{failed}.log").read_text()
+    assert (
+        "post_reimage=1 sentinel=/var/tmp/moonshot-reimage.abc123ABC456"
+        in (batch / f"{failed}.log").read_text()
+    )
     assert "skip_reimage=unset skip_converge=1" in (batch / f"{queued}.log").read_text()
+    assert "post_reimage=unset" in (batch / f"{queued}.log").read_text()
 
 
 def release(directory, *worker_numbers):

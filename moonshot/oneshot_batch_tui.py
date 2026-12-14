@@ -15,6 +15,9 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 FINISHED = ("succeeded", "previewed", "bootstrap_started")
 LOG_WINDOW = 128 * 1024
 ATTEMPT_HEADER = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00 \$ ")
+SENTINEL_RECORD = re.compile(
+    r"^Pre-image sentinel path: (/var/tmp/moonshot-reimage\.[A-Za-z0-9]{12})$"
+)
 STAGE_PREFIXES = {
     b"Acquiring lock for chassis": "Waiting for chassis lock",
     b"Reimaging chassis": "Reimaging",
@@ -119,6 +122,37 @@ def read_dashboard_key(screen: curses.window) -> int:
     return -1
 
 
+def pending_reimage(lines: list[str]) -> str | None:
+    """Return the sentinel (or an empty string) for an unverified reimage."""
+    headers = [i for i, line in enumerate(lines) if ATTEMPT_HEADER.match(line.encode())]
+    for start, end in reversed(list(zip(headers, [*headers[1:], len(lines)]))):
+        attempt = lines[start + 1 : end]
+        if any(
+            line.startswith(
+                (
+                    "Verified ubuntu ",
+                    "SSH command functionality to ",
+                    "=== SUCCESS:",
+                    "Error: pre-image sentinel",
+                    "Error: expected ubuntu",
+                )
+            )
+            for line in attempt
+        ):
+            return None
+        if "Reimaging started." in attempt:
+            for line in attempt:
+                if match := SENTINEL_RECORD.fullmatch(line):
+                    return match[1]
+            return ""
+        if not (
+            lines[start].partition(" $ ")[2].startswith("SKIP_REIMAGE=1 ")
+            or "SKIP_REIMAGE is set; skipping reimage step." in attempt
+        ):
+            return None
+    return None
+
+
 def convergence_hint(lines: list[str], *, converge_only: bool = False) -> str | None:
     start = next(
         (
@@ -147,6 +181,8 @@ def convergence_hint(lines: list[str], *, converge_only: bool = False) -> str | 
     if converge_only and any(
         line.startswith("SSH host key verification failed") for line in attempt
     ):
+        if pending_reimage(lines) is not None:
+            return "Recorded reimage. Press C to verify the replacement key."
         return "Verify the SSH host key, then retry with C."
     if any(line.startswith("Verified ubuntu ") for line in attempt):
         return "OS verified. Press C to converge only."

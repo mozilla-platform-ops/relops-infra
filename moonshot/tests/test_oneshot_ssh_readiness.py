@@ -16,6 +16,14 @@ SOURCE = Path(
 )
 source = SOURCE.read_text(encoding="utf-8")
 helpers = source[source.index("run_probe()") : source.index("run_remote_script()")]
+setup = (
+    source[
+        source.index("SSH_PROBE_OPTIONS=") : source.index(
+            "  # Use flock to serialize reimage"
+        )
+    ]
+    + "fi\n"
+)
 readiness = source[
     source.index("# Allow TCP and authenticated SSH") : source.index(
         'echo "SSH command functionality'
@@ -63,11 +71,11 @@ counter.write_text(str(attempt))
 known = Path(os.environ["HOME"]) / ".ssh" / "known_hosts"
 assert known.read_text() == "existing-fixture-key\n"
 assert "/etc/os-release" in command
-if os.environ.get("SKIP_REIMAGE"):
+if os.environ.get("SKIP_REIMAGE") and not os.environ.get("ONESHOT_POST_REIMAGE"):
     assert not any(a.startswith("UserKnownHostsFile=") for a in sys.argv)
 else:
     candidate = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("UserKnownHostsFile="))
-    Path(candidate).write_text(("installer-key" if attempt == 1 else "installed-os-key") + "\n")
+    Path(candidate).write_text(("installer-key" if mode == "fresh" and attempt == 1 else "installed-os-key") + "\n")
 if mode == "key_mismatch":
     print("Host key verification failed.", file=sys.stderr)
     sys.exit(255)
@@ -95,7 +103,7 @@ exit 0
     )
     nc.chmod(0o755)
 
-    def run(mode, *, skip_reimage=False):
+    def run(mode, *, skip_reimage=False, post_reimage=False, sentinel=""):
         env = {
             **os.environ,
             "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
@@ -104,16 +112,17 @@ exit 0
             "TEST_MODE": mode,
         }
         env.pop("SKIP_REIMAGE", None)
+        env.pop("ONESHOT_POST_REIMAGE", None)
+        env.pop("ONESHOT_PREIMAGE_SENTINEL", None)
         if skip_reimage:
             env["SKIP_REIMAGE"] = "1"
+        if post_reimage:
+            env.update(ONESHOT_POST_REIMAGE="1", ONESHOT_PREIMAGE_SENTINEL=sentinel)
         prefix = r"""
 set -eu
 SSH_USER=relops
 OS_VERSION=2404
 HOSTNAME=worker.test
-SSH_PROBE_OPTIONS=(-n -T -o BatchMode=yes)
-SENTINEL_PATH=""
-SENTINEL_LOGIN=""
 countdown() {
     if [[ "$TEST_MODE" == shared_deadline && ! -e "$HOME/attempts" ]]; then
         SECONDS=$((SSH_DEADLINE - 10))
@@ -121,12 +130,11 @@ countdown() {
         SECONDS=$((SSH_DEADLINE))
     fi
 }
-ssh-keygen() { :; }
-if [[ -z "${SKIP_REIMAGE:-}" ]]; then write_preimage_sentinel; fi
+ssh-keygen() { : > "$HOME/.ssh/known_hosts"; }
 """
         result = subprocess.run(
             ["bash"],
-            input=helpers + prefix + readiness,
+            input=helpers + prefix + setup + readiness,
             env=env,
             text=True,
             capture_output=True,
@@ -184,6 +192,28 @@ def test_retry_mode_preserves_host_key_mismatch_failure(check):
     result, keys = check("key_mismatch", skip_reimage=True)
     assert result.returncode != 0
     assert "fix known_hosts" in result.stderr
+    assert keys == "existing-fixture-key\n"
+
+
+def test_post_reimage_convergence_saves_the_replacement_key(check):
+    result, keys = check("recovery", skip_reimage=True, post_reimage=True)
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Checking the replacement SSH host key after the recorded reimage"
+        in result.stdout
+    )
+    assert keys == "installed-os-key\n"
+
+
+@pytest.mark.parametrize("mode", ["wrong_os", "sentinel_survives", "shared_deadline"])
+def test_post_reimage_convergence_retains_old_key_if_verification_fails(check, mode):
+    result, keys = check(
+        mode,
+        skip_reimage=True,
+        post_reimage=True,
+        sentinel="/var/tmp/moonshot-reimage.abc123ABC456",
+    )
+    assert result.returncode != 0
     assert keys == "existing-fixture-key\n"
 
 

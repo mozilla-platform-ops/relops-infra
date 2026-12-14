@@ -19,7 +19,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from moonshot_lib import hostname_to_cart
-from oneshot_batch_tui import BatchView, watch_batch
+from oneshot_batch_tui import BatchView, pending_reimage, watch_batch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 MAX_CONCURRENCY = 4
@@ -192,12 +192,24 @@ def kill_oneshot(process: subprocess.Popen) -> None:
 
 
 def start_oneshot(
-    command: list[str], log, lock_fd: int, confirm: bool, *, converge_only: bool = False
+    command: list[str],
+    log,
+    lock_fd: int,
+    confirm: bool,
+    *,
+    converge_only: bool = False,
+    reimage_sentinel: str | None = None,
 ) -> subprocess.Popen:
     env = None
     if converge_only:
         env = dict(os.environ, SKIP_REIMAGE="1")
         env.pop("SKIP_CONVERGE", None)
+        env.pop("ONESHOT_POST_REIMAGE", None)
+        env.pop("ONESHOT_PREIMAGE_SENTINEL", None)
+        if reimage_sentinel is not None:
+            env.update(
+                ONESHOT_POST_REIMAGE="1", ONESHOT_PREIMAGE_SENTINEL=reimage_sentinel
+            )
     # The terminal's Ctrl-C reaches the runner while workers keep running.
     process = subprocess.Popen(
         command,
@@ -356,6 +368,11 @@ def run_batch(
             entry = hosts[host]
             converge_only = retry_modes.pop(host, "full") == "converge-only"
             log_path = directory / f"{host}.log"
+            reimage_sentinel = None
+            if converge_only and args.confirm and log_path.is_file():
+                reimage_sentinel = pending_reimage(
+                    log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                )
             with log_path.open("ab") as log:
                 entry.update(
                     status="running",
@@ -382,7 +399,12 @@ def run_batch(
                     return
                 try:
                     active[host] = start_oneshot(
-                        command, log, lock_fd, args.confirm, converge_only=converge_only
+                        command,
+                        log,
+                        lock_fd,
+                        args.confirm,
+                        converge_only=converge_only,
+                        reimage_sentinel=reimage_sentinel,
                     )
                 except OSError as error:
                     log.write(f"{error}\n".encode())

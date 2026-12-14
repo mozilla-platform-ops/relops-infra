@@ -14,6 +14,7 @@ from oneshot_batch_tui import (
     LOG_WINDOW,
     ActiveLog,
     convergence_hint,
+    pending_reimage,
     read_dashboard_key,
 )
 
@@ -61,6 +62,29 @@ def test_converge_only_hint_explains_a_stale_ssh_host_key():
     assert (
         convergence_hint(lines, converge_only=True)
         == "Verify the SSH host key, then retry with C."
+    )
+
+
+def test_recorded_reimage_survives_a_converge_only_host_key_failure():
+    sentinel = "/var/tmp/moonshot-reimage.abc123ABC456"
+    lines = [
+        "2026-12-14T22:34:52+00:00 $ ./oneshot_linux.sh",
+        f"Pre-image sentinel path: {sentinel}",
+        "Reimaging started.",
+        "2026-12-14T23:03:41+00:00 $ SKIP_REIMAGE=1 ./oneshot_linux.sh",
+        "SSH host key verification failed for ms-056; fix known_hosts before continuing.",
+    ]
+    assert pending_reimage(lines) == sentinel
+    assert "verify the replacement key" in convergence_hint(lines, converge_only=True)
+    assert (
+        pending_reimage([line for line in lines if "sentinel path" not in line]) == ""
+    )
+    assert pending_reimage([*lines, "Verified ubuntu 24.04 on ms-056."]) is None
+    assert (
+        pending_reimage(
+            [*lines, "2026-12-14T23:10:01+00:00 $ ./oneshot_linux.sh", "PXE failed"]
+        )
+        is None
     )
 
 

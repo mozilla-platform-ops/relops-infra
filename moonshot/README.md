@@ -209,7 +209,9 @@ Select a failed or interrupted host and press `C` to queue a converge-only
 retry or `R` to rerun the original oneshot. The dashboard suggests `C` when
 the last attempt got past the install wait and stopped before Puppet delivery.
 A converge-only retry uses the existing SSH host-key and Ubuntu version
-checks. Press Space to start the queue, or press the selected retry key
+checks. If the batch recorded a reimage that has yet to pass those checks,
+`C` can verify and save its replacement SSH key. Press Space to start the
+queue, or press the selected retry key
 again before starting to cancel it. Use `--keep-going` to process the
 remaining hosts automatically and return a nonzero status if any host fails.
 

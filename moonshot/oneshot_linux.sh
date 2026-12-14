@@ -65,6 +65,7 @@ write_preimage_sentinel() {
             SENTINEL_PATH="$path"
             SENTINEL_LOGIN="$login"
             echo "Wrote pre-image sentinel on ${HOSTNAME}."
+            printf 'Pre-image sentinel path: %s\n' "$SENTINEL_PATH"
             return
         fi
     done
@@ -335,8 +336,20 @@ fi
 SSH_PROBE_OPTIONS=(-n -T -o BatchMode=yes -o ConnectTimeout=5 -o ControlPath=none)
 SENTINEL_PATH=""
 SENTINEL_LOGIN=""
+VERIFY_REPLACEMENT_KEY=true
 if [[ -n "${SKIP_REIMAGE:-}" ]]; then
   echo "SKIP_REIMAGE is set; skipping reimage step."
+  VERIFY_REPLACEMENT_KEY=false
+  if [[ "${ONESHOT_POST_REIMAGE:-}" == "1" ]]; then
+    VERIFY_REPLACEMENT_KEY=true
+    SENTINEL_PATH="${ONESHOT_PREIMAGE_SENTINEL:-}"
+    if [[ -n "$SENTINEL_PATH" && ! "$SENTINEL_PATH" =~ ^/var/tmp/moonshot-reimage\.[[:alnum:]]{12}$ ]]; then
+      echo "Error: invalid saved pre-image sentinel path." >&2
+      exit 1
+    fi
+    SENTINEL_LOGIN="$HOSTNAME"
+    echo "Checking the replacement SSH host key after the recorded reimage."
+  fi
 else
   write_preimage_sentinel
   # Use flock to serialize reimage operations per chassis
@@ -413,7 +426,7 @@ while (( SECONDS < SSH_DEADLINE )); do
 
   SSH_CHECK_OPTIONS=("${SSH_PROBE_OPTIONS[@]}" -o StrictHostKeyChecking=accept-new)
   SSH_CANDIDATE_HOSTS=""
-  if [[ -z "${SKIP_REIMAGE:-}" ]]; then
+  if [[ "$VERIFY_REPLACEMENT_KEY" == true ]]; then
     SSH_CANDIDATE_HOSTS=$(mktemp "${TMPDIR:-/tmp}/moonshot-host-key.XXXXXX")
     SSH_CHECK_OPTIONS+=(-o "UserKnownHostsFile=${SSH_CANDIDATE_HOSTS}")
   fi
@@ -443,7 +456,7 @@ while (( SECONDS < SSH_DEADLINE )); do
       fi
       rm -f -- "$SSH_CANDIDATE_HOSTS"
       if [[ -z "$SENTINEL_PATH" ]]; then
-        echo "Verified ${EXPECTED_OS} on ${HOSTNAME}; fresh installation is unverified because no pre-image sentinel was written."
+        echo "Verified ${EXPECTED_OS} on ${HOSTNAME}; fresh installation is unverified because no pre-image sentinel is available."
       else
         echo "Verified ${EXPECTED_OS} on ${HOSTNAME}; the pre-image sentinel is absent."
       fi
