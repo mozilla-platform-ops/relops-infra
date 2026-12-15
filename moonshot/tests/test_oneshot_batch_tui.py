@@ -170,6 +170,25 @@ def test_interactive_batch_waits_for_space_before_starting(tmp_path):
         assert json.loads(status_file.read_text())["hosts"][host]["status"] == "queued"
         assert not (batch / f"{host}.log").exists()
         dashboard.send(" ")
+        dashboard.expect_exact("Batch complete · 1/1 previewed")
+        dashboard.send("q")
         dashboard.expect(pexpect.EOF)
 
     assert json.loads(status_file.read_text())["hosts"][host]["status"] == "previewed"
+
+    with pexpect.spawn(
+        sys.executable,
+        [str(script), "--resume", str(batch)],
+        env=dict(os.environ, TERM=term),
+        encoding="utf-8",
+        dimensions=(24, 100),
+        timeout=5,
+    ) as dashboard:
+        dashboard.expect_exact("Batch complete · 1/1 previewed")
+        dashboard.expect_exact("q Close")
+        dashboard.send("\t")
+        dashboard.expect_exact("Batch status: 1 previewed")
+        dashboard.send("q")
+        dashboard.expect(pexpect.EOF)
+        dashboard.close()
+        assert dashboard.exitstatus == 0

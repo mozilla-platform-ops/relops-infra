@@ -176,6 +176,10 @@ and Page Up/Down to browse recent output. The dashboard ignores mouse-wheel
 input. Once started, Space pauses new launches while active hosts finish.
 Press Space again to resume the queue.
 
+On completion, the dashboard displays the final result and keeps the logs
+available until you press `q`. Resuming a completed batch opens the same
+screen. Plain mode returns the exit status immediately.
+
 Batches start with one slot by default. Press `+` or `-` to adjust the
 limit live, or pass `--jobs N` to set the initial limit in either interface.
 The range is one to four. Lowering the limit lets active hosts finish.

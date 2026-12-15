@@ -471,7 +471,21 @@ def run_batch(
         counts = Counter(entry["status"] for entry in hosts.values())
         summary = "Batch status: " + ", ".join(f"{n} {s}" for s, n in counts.items())
         log_event(summary)
-    return (130 if control.interrupts else int(not counts.keys() <= COMPLETED)), summary
+
+    result = 130 if control.interrupts else int(not counts.keys() <= COMPLETED)
+    if view is not None and result == 0:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        if len(counts) == 1:
+            status, count = next(iter(counts.items()))
+            details = f"{count}/{len(hosts)} {status.replace('_', ' ')}"
+        else:
+            details = ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in counts.items())
+        notice = f"Batch complete · {details}"
+        while not control.interrupts:
+            if view.refresh(state, notice, complete=True) == ord("q"):
+                break
+            time.sleep(0.15)
+    return result, summary
 
 
 def run_locked(
@@ -492,9 +506,12 @@ def run_locked(
             args.os_version = state["os_version"]
             settings = state["ronin_settings"]
             args.ronin_settings = Path(settings) if settings else None
-            commands = host_commands(args)
-            if commands.keys() != state["hosts"].keys():
-                raise ValueError("invalid host keys in status.json")
+            if any(
+                entry["status"] not in COMPLETED for entry in state["hosts"].values()
+            ):
+                commands = host_commands(args)
+                if commands.keys() != state["hosts"].keys():
+                    raise ValueError("invalid host keys in status.json")
         else:
             state = {
                 **batch_settings(args),

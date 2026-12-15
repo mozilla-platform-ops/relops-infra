@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pexpect
@@ -75,7 +76,9 @@ def test_dashboard_caps_parallelism_and_drains_slots_when_lowered(batch_runner):
             wait_for(batch, 1, running=["057"], queued=["226"], succeeded=initial)
 
             dashboard.send("+")
-            wait_for(batch, 2, running=["057", "226"], succeeded=initial)
+            wait_for(
+                batch, 2, dashboard=dashboard, running=["057", "226"], succeeded=initial
+            )
             dashboard.sendcontrol("c")
             dashboard.expect_exact("Exiting when active oneshots finish.")
             wait_for(batch, 2, running=["057", "226"])
@@ -184,6 +187,8 @@ def test_dashboard_queues_and_cancels_individual_retry_after_failure(batch_runne
         dashboard.send(" ")
         wait_for(batch, 1, succeeded=["056"], running=["057"])
         release(batch_runner, "057")
+        dashboard.expect_exact("Batch complete · 2/2 succeeded")
+        dashboard.send("q")
         dashboard.expect(pexpect.EOF)
         dashboard.close()
         assert dashboard.exitstatus == 0
@@ -296,6 +301,8 @@ def test_dashboard_suggests_and_runs_converge_only_for_one_failed_host(batch_run
         dashboard.expect_exact(f"Converge-only retry queued for {failed}.")
         wait_for(batch, 1, failed=["056"], queued=["057"])
         dashboard.send(" ")
+        dashboard.expect_exact("Batch complete · 2/2 succeeded")
+        dashboard.send("q")
         dashboard.expect(pexpect.EOF)
         dashboard.close()
         assert dashboard.exitstatus == 0
@@ -318,7 +325,7 @@ def release(directory, *worker_numbers):
         (directory / f"release-t-linux64-ms-{worker}").touch()
 
 
-def wait_for(batch, concurrency, **expected):
+def wait_for(batch, concurrency, *, dashboard=None, **expected):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         state = json.loads((batch / "status.json").read_text(encoding="utf-8"))
@@ -332,5 +339,8 @@ def wait_for(batch, concurrency, **expected):
         }
         if state.get("concurrency") == concurrency and groups == expected:
             return
+        if dashboard is not None:
+            with suppress(pexpect.TIMEOUT):
+                dashboard.read_nonblocking(size=65536, timeout=0)
         time.sleep(0.02)
     pytest.fail(f"Expected {concurrency} slots and {expected}, got {state}")

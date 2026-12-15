@@ -238,6 +238,7 @@ class BatchView:
         retry_modes: Mapping[str, str] | None = None,
         *,
         warning: str = "",
+        complete: bool = False,
     ) -> int:
         screen = self.screen
         retry_modes = retry_modes or {}
@@ -299,6 +300,8 @@ class BatchView:
             if self.read_only
             else ("EXECUTE" if state["confirm"] else "DRY RUN")
         )
+        if complete:
+            mode = "COMPLETE"
         put(0, 0, f"Moonshot batch  |  {mode}  |  {state['script']}", accent)
         completed = sum(counts[name] for name in FINISHED)
         attention = sum(counts[name] for name in ("failed", "interrupted")) - len(
@@ -414,7 +417,7 @@ class BatchView:
         browse = "↑↓ Host  f Follow  Tab Events  PgUp/PgDn Log"
         controls = (
             "q Close"
-            if self.read_only
+            if self.read_only or complete
             else "Space Pause  R Retry  C Converge  +/- Slots  Ctrl-C Stop"
         )
         put(height - 1, 0, f"{controls}  |  {browse}", curses.A_REVERSE)
