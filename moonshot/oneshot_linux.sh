@@ -19,31 +19,65 @@ RONIN_PUPPET_REPO_PATH="$HOME/git/ronin_puppet"
 
 # functions
 
-# TODO: just use pv for spinner?
-#  e.g. `while true; do echo -n .; sleep 1; done | pv -s 10 -S -F '%t %p' > /dev/null`
-
-# v4 countdown function with spinner
 countdown() {
-    local total="$1"
-    local spin='-\|/'
-    local i=0
+    local remaining="$1"
+    local label="${2:-}"
+    local interval
 
-    for ((remaining=total; remaining>-1; remaining--)); do
-        for ((j=0; j<10; j++)); do
-            printf "\rWaiting $total seconds. $remaining seconds remaining... ${spin:$((j%4)):1}"
-            sleep 0.1
-        done
+    while (( remaining > 0 )); do
+        if [[ -n "$label" ]]; then
+            printf '%s: %dm %02ds remaining\n' "$label" "$((remaining / 60))" "$((remaining % 60))"
+        fi
+        interval=$((remaining < 30 ? remaining : 30))
+        sleep "$interval"
+        remaining=$((remaining - interval))
     done
-    echo ""
 }
 
-pv_countdown() {
-    local total="$1"
-    echo "Waiting $total seconds..."
-    # Disable pipefail for this function to avoid pv pipe issues
-    set +o pipefail
-    ( while true; do echo -n .; sleep 1; done ) | pv -s "$total" -S -F '%t %p' > /dev/null
-    set -o pipefail
+# Use a wall-clock timeout even if DNS, a proxy, or a remote command stalls.
+run_probe() {
+    local remaining=$(( $1 - SECONDS ))
+    shift
+    (( remaining > 0 )) || return 124
+    if (( remaining > 5 )); then
+        remaining=5
+    fi
+    python3 -c '
+import subprocess
+import sys
+
+try:
+    result = subprocess.run(sys.argv[2:], timeout=int(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+sys.exit(result.returncode)
+' "$remaining" "$@"
+}
+
+write_preimage_sentinel() {
+    local deadline=$(( SECONDS + 10 ))
+    local login path
+    for login in "$HOSTNAME" "${SSH_USER}@${HOSTNAME}"; do
+        if path=$(run_probe "$deadline" ssh "${SSH_PROBE_OPTIONS[@]}" \
+            -o StrictHostKeyChecking=yes "$login" \
+            'mktemp /var/tmp/moonshot-reimage.XXXXXXXXXXXX' 2>/dev/null) &&
+            [[ "$path" =~ ^/var/tmp/moonshot-reimage\.[[:alnum:]]{12}$ ]]; then
+            SENTINEL_PATH="$path"
+            SENTINEL_LOGIN="$login"
+            echo "Wrote pre-image sentinel on ${HOSTNAME}."
+            printf 'Pre-image sentinel path: %s\n' "$SENTINEL_PATH"
+            return
+        fi
+    done
+    echo "Warning: could not write a pre-image sentinel on ${HOSTNAME}; continuing with imaging." >&2
+}
+
+wait_for_readiness_retry() {
+    local remaining=$(( SSH_DEADLINE - SECONDS ))
+    (( remaining > 0 )) || return 1
+    local delay=$(( remaining < 30 ? remaining : 30 ))
+    echo "$1 for ${HOSTNAME} failed, retrying in ${delay} seconds..."
+    countdown "$delay"
 }
 
 run_remote_script() {
@@ -162,6 +196,11 @@ if [[ ! "$CHASSIS" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
+if [[ "$OS_VERSION" != "1804" && "$OS_VERSION" != "2404" ]]; then
+  echo "Error: expected OS version 1804 or 2404, got: $OS_VERSION" >&2
+  exit 1
+fi
+
 # Require the Relops common RSA key before any imaging work. Match the
 # fingerprint, since agent comments and local key filenames can vary.
 if [[ -z "${SKIP_REIMAGE:-}" ]]; then
@@ -240,17 +279,6 @@ else
   echo ""
 fi
 
-# if pv is present use pv_countdown, else use countdown
-if command -v pv >/dev/null 2>&1; then
-  # echo "pv command found, using pv_countdown for waits."
-  countdown() {
-    local total="$1"
-    pv_countdown "$total"
-  }
-else
-  echo "pv command not found, using built-in countdown for waits."
-fi
-
 # Source the selected settings file so its bootstrap variables apply locally too.
 if [[ -n "$RONIN_SETTINGS_PATH" && -z "${SKIP_CONVERGE:-}" ]]; then
   echo "Sourcing ronin_settings file: $RONIN_SETTINGS_PATH"
@@ -291,6 +319,9 @@ if [[ -n "$RONIN_SETTINGS_PATH" ]]; then
 fi
 
 # confirm with user before proceeding
+if [[ -z "${SKIP_REIMAGE:-}" ]]; then
+  echo "Drain workers and let Taskcluster tasks finish. Reimaging forces power off." >&2
+fi
 read -p "Proceed? (y/N) " -n 1 -r || true
 echo ""  # move to a new line
 if [[ ! "${REPLY:-}" =~ ^[Yy]$ ]] ; then
@@ -298,9 +329,29 @@ if [[ ! "${REPLY:-}" =~ ^[Yy]$ ]] ; then
     exit 1
 fi
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Error: python3 is required for bounded SSH readiness checks." >&2
+  exit 1
+fi
+SSH_PROBE_OPTIONS=(-n -T -o BatchMode=yes -o ConnectTimeout=5 -o ControlPath=none)
+SENTINEL_PATH=""
+SENTINEL_LOGIN=""
+VERIFY_REPLACEMENT_KEY=true
 if [[ -n "${SKIP_REIMAGE:-}" ]]; then
   echo "SKIP_REIMAGE is set; skipping reimage step."
+  VERIFY_REPLACEMENT_KEY=false
+  if [[ "${ONESHOT_POST_REIMAGE:-}" == "1" ]]; then
+    VERIFY_REPLACEMENT_KEY=true
+    SENTINEL_PATH="${ONESHOT_PREIMAGE_SENTINEL:-}"
+    if [[ -n "$SENTINEL_PATH" && ! "$SENTINEL_PATH" =~ ^/var/tmp/moonshot-reimage\.[[:alnum:]]{12}$ ]]; then
+      echo "Error: invalid saved pre-image sentinel path." >&2
+      exit 1
+    fi
+    SENTINEL_LOGIN="$HOSTNAME"
+    echo "Checking the replacement SSH host key after the recorded reimage."
+  fi
 else
+  write_preimage_sentinel
   # Use flock to serialize reimage operations per chassis
   LOCK_FILE="/tmp/moonshot_chassis_${CHASSIS}.lock"
   
@@ -324,52 +375,93 @@ else
   # 18.04 takes longer, so sleep 18 minutes; otherwise 14 minutes
   if [[ "$OS_VERSION" == "1804" ]]; then
     echo "Sleeping 18 minutes to allow host to finish OS installation (18.04 takes longer)..."
-    countdown 1080
+    countdown 1080 "OS install wait"
   else
     echo "Sleeping 14 minutes to allow host to finish OS installation..."
-    countdown 840
+    countdown 840 "OS install wait"
   fi
   echo "Sleep complete."
 fi
 
-# check that the host is reachable via ssh (try forever until it works)
+# Allow TCP and authenticated SSH to share one ten-minute deadline.
+SSH_DEADLINE=$(( SECONDS + 600 ))
 echo "Checking SSH connectivity to host..."
-while ! nc -vz ${HOSTNAME} 22 >/dev/null 2>&1; do
-  echo "SSH check for ${HOSTNAME} failed, retrying in 30 seconds..."
-  countdown 30
+while ! run_probe "$SSH_DEADLINE" nc -vz "$HOSTNAME" 22 >/dev/null 2>&1; do
+  if ! wait_for_readiness_retry "SSH port check"; then
+    echo "Error: timed out waiting for port 22 on ${HOSTNAME}." >&2
+    exit 1
+  fi
 done
 echo "SSH connectivity to ${HOSTNAME} verified."
-echo ""
 
-# Remove the old host key only after a reimage. Warn if cleanup fails (for
-# example, because of malformed unrelated known_hosts lines); the SSH check
-# below reports a changed key as an error instead of retrying forever.
-if [[ -z "${SKIP_REIMAGE:-}" ]]; then
-  echo "Removing old host key from known_hosts..."
-  if ! ssh-keygen -R "${HOSTNAME}" >/dev/null; then
-    echo "Warning: could not remove the old SSH host key for ${HOSTNAME}." >&2
-  fi
-  echo ""
+EXPECTED_OS="ubuntu ${OS_VERSION:0:2}.${OS_VERSION:2:2}"
+# shellcheck disable=SC2016 # Expand the OS fields in the remote shell.
+REMOTE_PROBE='if [ -r /etc/os-release ]; then . /etc/os-release; fi; printf "MOONSHOT_OS=%s %s\n" "${ID:-unknown}" "${VERSION_ID:-unknown}"'
+if [[ -n "$SENTINEL_PATH" ]]; then
+  REMOTE_PROBE+="; if test -f '$SENTINEL_PATH'; then echo MOONSHOT_SENTINEL=present; fi"
+fi
+SENTINEL_ABSENT=false
+SENTINEL_ALTERNATE_LOGIN="$HOSTNAME"
+if [[ "$SENTINEL_LOGIN" == "$HOSTNAME" ]]; then
+  SENTINEL_ALTERNATE_LOGIN="${SSH_USER}@${HOSTNAME}"
 fi
 
 # During reimaging, the installer and installed OS may expose different host
-# keys. Do not persist an unauthenticated installer's key while waiting for the
-# installed account. Retry mode keeps normal strict checking of known hosts.
-while true; do
-  SSH_CHECK_OPTIONS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5)
+# keys. Keep candidates separate until SSH, OS version, and the sentinel check pass.
+while (( SECONDS < SSH_DEADLINE )); do
+  if [[ -n "$SENTINEL_PATH" && "$SENTINEL_ABSENT" == false ]]; then
+    # Either login can recognize the old filesystem using its trusted host key.
+    for login in "$SENTINEL_LOGIN" "$SENTINEL_ALTERNATE_LOGIN"; do
+      if run_probe "$SSH_DEADLINE" ssh "${SSH_PROBE_OPTIONS[@]}" \
+          -o StrictHostKeyChecking=yes "$login" \
+          "test -f '$SENTINEL_PATH'" >/dev/null 2>&1; then
+        echo "Error: pre-image sentinel still exists on ${HOSTNAME}; the previous filesystem is still visible (checked as $login)." >&2
+        exit 1
+      elif [[ $? -eq 1 ]]; then
+        SENTINEL_ABSENT=true
+        break
+      fi
+    done
+  fi
+
+  SSH_CHECK_OPTIONS=("${SSH_PROBE_OPTIONS[@]}" -o StrictHostKeyChecking=accept-new)
   SSH_CANDIDATE_HOSTS=""
-  if [[ -z "${SKIP_REIMAGE:-}" ]]; then
+  if [[ "$VERIFY_REPLACEMENT_KEY" == true ]]; then
     SSH_CANDIDATE_HOSTS=$(mktemp "${TMPDIR:-/tmp}/moonshot-host-key.XXXXXX")
     SSH_CHECK_OPTIONS+=(-o "UserKnownHostsFile=${SSH_CANDIDATE_HOSTS}")
   fi
-  if SSH_OUTPUT=$(ssh "${SSH_CHECK_OPTIONS[@]}" "${SSH_USER}@${HOSTNAME}" true 2>&1); then
+  if SSH_OUTPUT=$(run_probe "$SSH_DEADLINE" ssh "${SSH_CHECK_OPTIONS[@]}" \
+      "${SSH_USER}@${HOSTNAME}" "$REMOTE_PROBE" 2>&1); then
+    OBSERVED_OS=$(sed -n 's/^MOONSHOT_OS=//p' <<< "$SSH_OUTPUT")
+    if grep -qx 'MOONSHOT_SENTINEL=present' <<< "$SSH_OUTPUT"; then
+      if [[ -n "$SSH_CANDIDATE_HOSTS" ]]; then rm -f -- "$SSH_CANDIDATE_HOSTS"; fi
+      echo "Error: pre-image sentinel still exists on ${HOSTNAME}; the previous filesystem is still visible." >&2
+      exit 1
+    fi
+    if [[ "$OBSERVED_OS" != "$EXPECTED_OS" ]]; then
+      if [[ -n "$SSH_CANDIDATE_HOSTS" ]]; then rm -f -- "$SSH_CANDIDATE_HOSTS"; fi
+      echo "Error: expected ${EXPECTED_OS} on ${HOSTNAME}, found ${OBSERVED_OS:-an unknown OS}." >&2
+      exit 1
+    fi
     if [[ -n "$SSH_CANDIDATE_HOSTS" ]]; then
-      if ! cat "$SSH_CANDIDATE_HOSTS" >> "$HOME/.ssh/known_hosts"; then
-        rm -f -- "$SSH_CANDIDATE_HOSTS"
-        echo "Could not save the authenticated host's SSH key." >&2
-        exit 1
+      if [[ -s "$SSH_CANDIDATE_HOSTS" ]]; then
+        if [[ -f "$HOME/.ssh/known_hosts" ]] && ! ssh-keygen -R "$HOSTNAME" >/dev/null; then
+          echo "Warning: could not remove the old SSH host key for ${HOSTNAME}." >&2
+        fi
+        if ! cat "$SSH_CANDIDATE_HOSTS" >> "$HOME/.ssh/known_hosts"; then
+          rm -f -- "$SSH_CANDIDATE_HOSTS"
+          echo "Error: could not save the verified host's SSH key." >&2
+          exit 1
+        fi
       fi
       rm -f -- "$SSH_CANDIDATE_HOSTS"
+      if [[ -z "$SENTINEL_PATH" ]]; then
+        echo "Verified ${EXPECTED_OS} on ${HOSTNAME}; fresh installation is unverified because no pre-image sentinel is available."
+      else
+        echo "Verified ${EXPECTED_OS} on ${HOSTNAME}; the pre-image sentinel is absent."
+      fi
+    else
+      echo "Verified ${EXPECTED_OS} on ${HOSTNAME}."
     fi
     break
   fi
@@ -382,9 +474,14 @@ while true; do
     exit 1
   fi
   printf '%s\n' "$SSH_OUTPUT" >&2
-  echo "SSH command check for ${HOSTNAME} failed, retrying in 30 seconds..."
-  countdown 30
+  if ! wait_for_readiness_retry "SSH authentication and OS check"; then
+    break
+  fi
 done
+if [[ "${OBSERVED_OS:-}" != "$EXPECTED_OS" ]]; then
+  echo "Error: timed out waiting for authenticated SSH as ${SSH_USER}@${HOSTNAME}." >&2
+  exit 1
+fi
 echo "SSH command functionality to ${HOSTNAME} verified."
 echo ""
 

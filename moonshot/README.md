@@ -146,6 +146,106 @@ Interactive wrapper: prompts for ILO and kickstart passwords, then calls `reimag
 - `flock` - Serializing reimage operations
 - `ssh` / `nc` - Remote host access and connectivity checks
 
+### Oneshot batches
+
+Use `oneshot_batch.py` to run the same oneshot on a list of hosts.
+Supply worker numbers, short names, or FQDNs on the command line or in a
+`--hosts-file` with whitespace-separated entries and optional `#` comments.
+Repeated hosts run once, at their first position in the list.
+
+```bash
+# Preview the Wayland Talos batch
+uv run oneshot_batch.py oneshot_2404_wayland_talos.sh 056 057 058
+
+# Execute the batch with a host list
+uv run oneshot_batch.py oneshot_2404_wayland_talos.sh --hosts-file hosts.txt --confirm
+
+# Use the low-level oneshot with an explicit role and OS
+uv run oneshot_batch.py oneshot_linux.sh 056 057 --role gecko_t_linux_2404_talos_wayland --os-version 2404
+```
+
+Interactive terminals open the dashboard with live queue counts, the active
+host's stage and elapsed time, time since its last log output, and host logs.
+New and resumed dashboard queues open paused. Press Space to start, or pass
+`--start-immediately` to start when the dashboard opens. Plain output
+(`--no-tui`, also the default when redirected) starts immediately.
+Before starting a reimage, drain the workers and wait for their Taskcluster
+tasks to finish. Reimaging forcibly powers off each cartridge.
+Use ↑/↓ to select a host, `f` to follow the active host, Tab for batch events,
+and Page Up/Down to browse recent output. The dashboard ignores mouse-wheel
+input. Once started, Space pauses new launches while active hosts finish.
+Press Space again to resume the queue.
+
+On completion, the dashboard displays the final result and keeps the logs
+available until you press `q`. Resuming a completed batch opens the same
+screen. Plain mode returns the exit status immediately.
+
+Batches start with one slot by default. Press `+` or `-` to adjust the
+limit live, or pass `--jobs N` to set the initial limit in either interface.
+The range is one to four. Lowering the limit lets active hosts finish.
+The dashboard's status line shows active oneshots over the configured limit.
+With multiple slots, the runner prefers hosts on chassis with fewer active
+oneshots. Multiple hosts can share a chassis, and the oneshot's chassis lock
+serializes their reimage steps.
+
+During the OS install wait, the oneshot writes a countdown line every 30
+seconds to the host log.
+
+Before reimaging, the oneshot tries to write a sentinel to the existing
+filesystem using your SSH-configured login or the deployment account. If both
+fail, imaging continues. After the install wait, it tries the same accounts
+to check for the sentinel. TCP and authenticated SSH share a ten-minute
+deadline. A surviving sentinel or an unexpected Ubuntu version stops the
+oneshot before Puppet. The probes use `python3` for wall-clock timeouts.
+
+In either interface, press Ctrl-C once to finish the active oneshots and
+exit before starting another host. Press Ctrl-C again to terminate the active
+local process groups immediately. An imaging or bootstrap step already launched
+on the host can continue, so inspect that host before retrying it. In the TUI,
+`q` also requests a graceful exit.
+
+Each batch has its own timestamped directory under `logs/`. Its `status.json`
+tracks each host's state, attempt count, timestamps, and exit code. The
+`status.log` records events, and each host log captures the command and output
+from every attempt. The batch stops starting hosts at the first failure by
+default and lets active oneshots finish. The dashboard stays open for review.
+Select a failed or interrupted host and press `C` to queue a converge-only
+retry or `R` to rerun the original oneshot. The dashboard suggests `C` when
+the last attempt got past the install wait and stopped before Puppet delivery.
+A converge-only retry uses the existing SSH host-key and Ubuntu version
+checks. If the batch recorded a reimage that has yet to pass those checks,
+`C` can verify and save its replacement SSH key. Press Space to start the
+queue, or press the selected retry key
+again before starting to cancel it. Use `--keep-going` to process the
+remaining hosts automatically and return a nonzero status if any host fails.
+
+Each launch prints a copyable resume command. If a confirmed launch matches
+the script, role, OS, settings-file path, and host set of an earlier batch
+with saved progress, it stops and prints the existing batch's path.
+Add `--new-batch` when you intend to run every host again.
+
+Set `batch_dir` to the directory printed at startup and use the same environment:
+
+```bash
+uv run oneshot_batch.py --resume "$batch_dir" --confirm
+uv run oneshot_batch.py --watch "$batch_dir"
+```
+
+Watch mode is read-only and works with existing batch directories.
+
+Resume skips completed hosts and processes queued ones. After checking the
+logs and the state of any failed or interrupted host, add `--retry-incomplete`
+if it is safe to rerun its oneshot from the beginning. Use `--confirm` again
+when resuming an execution batch. Resume returns a nonzero status as long as
+hosts still need attention.
+
+The runner passes through the environment used by the selected script and
+accepts `--ronin-settings` for the standard wrappers and `oneshot_linux.sh`.
+For hardened Talos, set the environment variables required by the wrapper.
+The 18.04 hardened wrapper leaves the final reboot for the operator during a
+batch. The 24.04 hardened wrapper returns once it launches the remote bootstrap,
+so the next host can start while that bootstrap is still running.
+
 ### oneshot_linux.sh
 
 Generic orchestration script for complete reimage and Puppet convergence workflow.
